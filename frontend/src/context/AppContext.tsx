@@ -88,8 +88,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setClasses(data.classes);
 
       const savedClassId = localStorage.getItem('selectedClassId');
-      if (!savedClassId && data.classes.length > 0) {
-        setSelectedClassId(data.classes[0].id);
+      const hasSaved = savedClassId && data.classes.some((c) => String(c.id) === savedClassId);
+      if (!hasSaved) {
+        setSelectedClassId(data.classes.length > 0 ? data.classes[0].id : null);
       }
     } catch (err) {
       console.error('Failed to load classes:', err);
@@ -132,8 +133,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!active) return;
         setClasses(data.classes);
         const savedClassId = localStorage.getItem('selectedClassId');
-        if (!savedClassId && data.classes.length > 0) {
-          setSelectedClassId(data.classes[0].id);
+        const hasSaved = savedClassId && data.classes.some((c) => String(c.id) === savedClassId);
+        if (!hasSaved) {
+          setSelectedClassId(data.classes.length > 0 ? data.classes[0].id : null);
         }
       } catch (err) {
         console.error('Failed to load classes:', err);

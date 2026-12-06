@@ -11,6 +11,36 @@ from app.auth import (
 from app.database import get_connection
 
 
+def _attach_scope(conn, user):
+    if user is None:
+        return None
+    uid = int(user["id"])
+    dept_rows = conn.execute(
+        """
+        SELECT d.id, d.name
+        FROM user_departments ud
+        JOIN departments d ON d.id = ud.department_id
+        WHERE ud.user_id = ?
+        ORDER BY ud.is_primary DESC, d.name ASC
+        """,
+        (uid,),
+    ).fetchall()
+    user["department_ids"] = [int(r[0]) for r in dept_rows]
+    user["department_names"] = [str(r[1]) for r in dept_rows]
+
+    assign_rows = conn.execute(
+        """
+        SELECT DISTINCT class_id, subject_id
+        FROM faculty_assignments
+        WHERE teacher_user_id = ? AND is_active = 1
+        """,
+        (uid,),
+    ).fetchall()
+    user["assigned_class_ids"] = sorted({int(r[0]) for r in assign_rows if r[0] is not None})
+    user["assigned_subject_ids"] = sorted({int(r[1]) for r in assign_rows if r[1] is not None})
+    return user
+
+
 def _row_to_user(row):
     if row is None:
         return None
@@ -42,9 +72,11 @@ def get_user_by_username(username, include_hash=False):
         """,
         (username,),
     ).fetchone()
+    user = _row_to_user(row)
+    if user is not None:
+        _attach_scope(conn, user)
     conn.close()
 
-    user = _row_to_user(row)
     if user is None:
         return None
     if include_hash:
@@ -66,8 +98,11 @@ def get_user_by_id(user_id):
         """,
         (int(user_id),),
     ).fetchone()
+    user = _row_to_user(row)
+    if user is not None:
+        _attach_scope(conn, user)
     conn.close()
-    return _row_to_user(row)
+    return user
 
 
 def _provision_student_user_if_matched(username, password):

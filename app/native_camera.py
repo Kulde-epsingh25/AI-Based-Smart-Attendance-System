@@ -28,6 +28,7 @@ def build_native_camera_command(
     deadline_hour=8,
     deadline_minute=0,
     profile=DEFAULT_CAMERA_PROFILE,
+    stream_url=None,
 ):
     camera_profile = resolve_camera_profile(profile)
     command = [
@@ -45,6 +46,8 @@ def build_native_camera_command(
     ]
     if class_id is not None:
         command.extend(["--class-id", str(int(class_id))])
+    if stream_url and str(stream_url).strip():
+        command.extend(["--stream-url", str(stream_url).strip()])
     return command
 
 
@@ -143,6 +146,7 @@ def start_native_camera_session(
     deadline_hour=8,
     deadline_minute=0,
     profile=DEFAULT_CAMERA_PROFILE,
+    stream_url=None,
     popen=subprocess.Popen,
 ):
     existing = session_state.get(PROCESS_KEY)
@@ -161,6 +165,7 @@ def start_native_camera_session(
         deadline_hour=deadline_hour,
         deadline_minute=deadline_minute,
         profile=profile,
+        stream_url=stream_url,
     )
     process = popen(command, **_popen_kwargs(log_handle))
     stored_log_handle = log_handle

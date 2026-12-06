@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp, getErrorMessage } from '../context/useApp';
 import { AttachmentPreviewModal } from '../components/AttachmentPreviewModal';
-import { Check, Eye, FileText, RefreshCw, X } from 'lucide-react';
+import { Check, Eye, FileText, RefreshCw, X, ArrowUpRight } from 'lucide-react';
 
 interface LeaveRequestItem {
   id: number;
@@ -24,6 +24,8 @@ interface LeaveRequestItem {
   reviewer_username: string | null;
   reviewer_note: string | null;
   reviewed_at: string | null;
+  escalated_to_admin?: boolean;
+  escalation_note?: string | null;
   created_at: string;
 }
 
@@ -35,10 +37,12 @@ interface LeaveCounts {
 }
 
 export const Leaves: React.FC = () => {
-  const { selectedClassId, fetchWithAuth } = useApp();
+  const { user, selectedClassId, fetchWithAuth } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [scopeSelectedClass, setScopeSelectedClass] = useState<boolean>(false);
+  const [escalatedOnly, setEscalatedOnly] = useState<boolean>(false);
+  const [leaveSearch, setLeaveSearch] = useState<string>('');
 
   const [leaves, setLeaves] = useState<LeaveRequestItem[]>([]);
   const [counts, setCounts] = useState<LeaveCounts>({ PENDING: 0, APPROVED: 0, REJECTED: 0, TOTAL: 0 });
@@ -55,9 +59,10 @@ export const Leaves: React.FC = () => {
     const params = new URLSearchParams();
     if (statusFilter !== 'ALL') params.set('status', statusFilter);
     if (scopeSelectedClass && selectedClassId) params.set('class_id', String(selectedClassId));
+    if (escalatedOnly) params.set('escalated_only', 'true');
     const qs = params.toString();
     return qs ? `/api/leaves?${qs}` : '/api/leaves';
-  }, [statusFilter, scopeSelectedClass, selectedClassId]);
+  }, [statusFilter, scopeSelectedClass, escalatedOnly, selectedClassId]);
 
   const fetchLeaves = useCallback(async () => {
     setIsLoading(true);
@@ -109,6 +114,26 @@ export const Leaves: React.FC = () => {
       await fetchLeaves();
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to submit leave decision.'));
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  const handleEscalate = async (leaveId: number) => {
+    setSubmittingId(leaveId);
+    setError(null);
+    setSuccess(null);
+    try {
+      await fetchWithAuth(`/api/leaves/${leaveId}/escalate`, {
+        method: 'POST',
+        body: JSON.stringify({
+          escalation_note: notesById[leaveId] || 'Escalated for Super Admin review',
+        }),
+      });
+      setSuccess(`Leave request #${leaveId} escalated to Super Admin.`);
+      await fetchLeaves();
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to escalate leave request.'));
     } finally {
       setSubmittingId(null);
     }
@@ -193,16 +218,36 @@ export const Leaves: React.FC = () => {
           ))}
         </div>
 
-        {selectedClassId && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={scopeSelectedClass}
-              onChange={(e) => setScopeSelectedClass(e.target.checked)}
-            />
-            Show selected class only
-          </label>
-        )}
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            className="form-input"
+            placeholder="Search Roll No. or Name..."
+            value={leaveSearch}
+            onChange={(e) => setLeaveSearch(e.target.value)}
+            style={{ width: '220px', height: '34px', fontSize: '0.84rem' }}
+          />
+          {user?.role === 'admin' && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', cursor: 'pointer', fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={escalatedOnly}
+                onChange={(e) => setEscalatedOnly(e.target.checked)}
+              />
+              Escalated to Admin only
+            </label>
+          )}
+          {selectedClassId && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={scopeSelectedClass}
+                onChange={(e) => setScopeSelectedClass(e.target.checked)}
+              />
+              Show selected class only
+            </label>
+          )}
+        </div>
       </div>
 
       {/* Applications Table */}
@@ -220,7 +265,12 @@ export const Leaves: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {leaves.map((lv) => (
+              {leaves
+                .filter((lv) => {
+                  const q = leaveSearch.trim().toLowerCase();
+                  return !q || lv.mssv.toLowerCase().includes(q) || lv.full_name.toLowerCase().includes(q);
+                })
+                .map((lv) => (
                 <tr key={lv.id}>
                   <td>
                     <div style={{ fontWeight: 700 }}>{lv.full_name}</div>
@@ -302,11 +352,28 @@ export const Leaves: React.FC = () => {
                         >
                           <X size={13} /> Reject
                         </button>
+                        {user?.role !== 'admin' && lv.status === 'PENDING' && !lv.escalated_to_admin && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ height: '28px', fontSize: '0.75rem', padding: '0 0.55rem', gap: '0.25rem' }}
+                            disabled={submittingId === lv.id}
+                            onClick={() => void handleEscalate(lv.id)}
+                            title="Escalate to Super Admin"
+                          >
+                            <ArrowUpRight size={13} /> Escalate
+                          </button>
+                        )}
                       </div>
                     </div>
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <span className={getBadgeClass(lv.status)}>{lv.status}</span>
+                    {lv.escalated_to_admin && (
+                      <div style={{ fontSize: '0.7rem', color: 'var(--primary)', fontWeight: 700, marginTop: '0.2rem' }}>
+                        ESCALATED
+                      </div>
+                    )}
                     {lv.reviewer_username && (
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
                         by {lv.reviewer_username}

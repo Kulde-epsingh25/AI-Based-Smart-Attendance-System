@@ -44,7 +44,11 @@ def create_recognition_target(
     return target
 
 
-def _open_capture(cv2, camera_index, profile):
+def _open_capture(cv2, camera_index, profile, stream_url=None):
+    if stream_url and str(stream_url).strip():
+        cap = cv2.VideoCapture(str(stream_url).strip())
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap
     if os.name == "nt":
         cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
     else:
@@ -134,6 +138,7 @@ def run_native_camera(
     deadline_minute=0,
     profile_name=DEFAULT_CAMERA_PROFILE,
     recognition_interval=None,
+    stream_url=None,
 ):
     import cv2
 
@@ -160,9 +165,10 @@ def run_native_camera(
         recognition_interval = profile.recognition_interval
 
     reset_trackers()
-    cap = _open_capture(cv2, camera_index, profile)
+    cap = _open_capture(cv2, camera_index, profile, stream_url=stream_url)
     if not cap.isOpened():
-        print(f"Cannot open camera index {camera_index}.")
+        target_desc = stream_url if stream_url else f"camera index {camera_index}"
+        print(f"Cannot open {target_desc}.")
         return 4
 
     recog_lock = threading.Lock()
@@ -241,6 +247,7 @@ def run_native_camera(
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run native OpenCV attendance camera.")
     parser.add_argument("--camera-index", type=int, default=0)
+    parser.add_argument("--stream-url", default=None)
     parser.add_argument("--class-id", type=int, default=None)
     parser.add_argument("--deadline-hour", type=int, default=8)
     parser.add_argument("--deadline-minute", type=int, default=0)
@@ -256,6 +263,7 @@ def main(argv=None):
         deadline_hour=args.deadline_hour,
         deadline_minute=args.deadline_minute,
         profile_name=args.profile,
+        stream_url=args.stream_url,
     )
 
 

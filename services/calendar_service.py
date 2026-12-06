@@ -6,6 +6,7 @@ from typing import Optional
 from app.database import get_connection, write_audit_log
 from app.backup import backup_sqlite_db
 from app.database import DB_PATH
+from services.scope_service import get_policy_int
 
 
 def list_subjects(class_id: Optional[int] = None) -> list[dict]:
@@ -68,7 +69,7 @@ def create_subject(
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cls = cur.execute("SELECT id, class_name FROM classes WHERE id = ?", (class_id,)).fetchone()
+        cls = cur.execute("SELECT id, class_name, department_id FROM classes WHERE id = ?", (class_id,)).fetchone()
         if not cls:
             raise LookupError("Class not found.")
 
@@ -81,10 +82,10 @@ def create_subject(
 
         cur.execute(
             """
-            INSERT INTO subjects (class_id, subject_name, subject_code, teacher_name, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO subjects (class_id, department_id, subject_name, subject_code, teacher_name, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (class_id, clean_name, clean_code, clean_teacher, created_by, now),
+            (class_id, cls[2], clean_name, clean_code, clean_teacher, created_by, now),
         )
         conn.commit()
         subject_id = int(cur.lastrowid)
@@ -771,6 +772,38 @@ def build_student_attendance_and_calendar(
         absent_all = sum(s["absent"] for s in subject_summaries)
         attended_all = present_all + late_all
         overall_pct = round((attended_all / total_all) * 100, 1) if total_all > 0 else 0.0
+        threshold = get_policy_int("attendance_threshold_pct", 75)
+
+        # Student personal weekly timetable across enrolled classes
+        tt_rows = []
+        if enrolled_class_ids:
+            cph = ",".join("?" * len(enrolled_class_ids))
+            for r in cur.execute(
+                f"""
+                SELECT ts.id, ts.class_id, c.class_name, ts.subject_id, sub.subject_name, sub.subject_code,
+                       u.username, ts.day_of_week, ts.start_time, ts.end_time, ts.room
+                FROM timetable_slots ts
+                JOIN classes c ON c.id = ts.class_id
+                JOIN subjects sub ON sub.id = ts.subject_id
+                LEFT JOIN users u ON u.id = ts.teacher_user_id
+                WHERE ts.class_id IN ({cph})
+                ORDER BY ts.day_of_week ASC, ts.start_time ASC
+                """,
+                enrolled_class_ids,
+            ).fetchall():
+                tt_rows.append({
+                    "id": int(r[0]),
+                    "class_id": int(r[1]),
+                    "class_name": r[2],
+                    "subject_id": int(r[3]),
+                    "subject_name": r[4],
+                    "subject_code": r[5],
+                    "teacher_username": r[6],
+                    "day_of_week": int(r[7]),
+                    "start_time": r[8],
+                    "end_time": r[9],
+                    "room": r[10],
+                })
 
         return {
             "student": {
@@ -781,8 +814,10 @@ def build_student_attendance_and_calendar(
                 "face_enrolled": db_key_clean is not None,
             },
             "today": today_str,
+            "threshold_pct": threshold,
             "enrolled_classes": enrolled_classes,
             "enrolled_subjects": enrolled_subjects,
+            "timetable": tt_rows,
             "filters": {
                 "class_id": class_id,
                 "subject_id": subject_id,

@@ -7,12 +7,24 @@ export interface User {
   student_id?: number | null;
   mssv?: string | null;
   full_name?: string | null;
+  department_ids?: number[];
+  department_names?: string[];
+  assigned_class_ids?: number[];
+  assigned_subject_ids?: number[];
 }
 
 export interface ClassItem {
   id: number;
   class_name: string;
   created_at: string;
+  department_id?: number | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  program_id?: number | null;
+  program_code?: string | null;
+  academic_year?: string | null;
+  semester?: number | null;
+  section?: string | null;
 }
 
 export interface AppContextType {

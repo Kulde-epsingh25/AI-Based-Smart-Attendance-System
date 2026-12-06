@@ -1,4 +1,5 @@
 ROLE_ADMIN = "admin"
+ROLE_HOD = "hod"
 ROLE_TEACHER = "teacher"
 ROLE_STUDENT = "student"
 ROLE_VIEWER = "viewer"
@@ -11,34 +12,71 @@ except ImportError:  # pragma: no cover - exercised only in misconfigured envs
 
 PERMISSIONS = {
     ROLE_ADMIN: {
-        "attendance.run",
-        "attendance.clear",
-        "attendance.manual",
-        "class.delete",
-        "roster.import",
-        "face.register",
-        "report.export",
-        "system.monitor",
-        "subject.manage",
-        "calendar.manage",
-        "leave.review",
+        "department.manage",
+        "program.manage",
+        "hod.manage",
         "admin.users",
         "admin.overview",
+        "policy.manage",
+        "class.manage",
+        "class.delete",
+        "subject.manage",
+        "assignment.manage",
+        "timetable.manage",
+        "calendar.manage",
+        "roster.import",
+        "student.transfer",
+        "attendance.manual",
+        "attendance.clear",
+        "attendance.lock",
+        "correction.request",
+        "correction.approve",
+        "leave.review",
+        "leave.escalate",
+        "report.export",
+        "audit.view_all",
+        "substitution.manage",
+        "notice.publish",
+        "system.monitor",
+    },
+    ROLE_HOD: {
+        "hod.dashboard",
+        "department.view",
+        "department.teachers",
+        "class.manage",
+        "subject.manage",
+        "assignment.manage",
+        "timetable.manage",
+        "calendar.manage",
+        "roster.import",
+        "student.transfer",
+        "attendance.manual",
+        "attendance.lock",
+        "correction.request",
+        "correction.approve",
+        "leave.review",
+        "report.export",
+        "audit.view_dept",
+        "substitution.manage",
+        "notice.publish",
+        "system.monitor",
     },
     ROLE_TEACHER: {
+        "teacher.dashboard",
         "attendance.run",
         "attendance.manual",
+        "correction.request",
         "roster.import",
         "face.register",
         "report.export",
         "system.monitor",
-        "subject.manage",
-        "calendar.manage",
         "leave.review",
     },
     ROLE_STUDENT: {
         "student.self_view",
         "leave.apply",
+        "dispute.submit",
+        "face.self_enroll",
     },
     ROLE_VIEWER: {
         "system.monitor",
@@ -94,6 +132,14 @@ def sanitize_user_for_session(user):
         sanitized["mssv"] = str(user["mssv"])
     if user.get("full_name"):
         sanitized["full_name"] = str(user["full_name"])
+    if isinstance(user.get("department_ids"), list):
+        sanitized["department_ids"] = [int(d) for d in user["department_ids"]]
+    if isinstance(user.get("department_names"), list):
+        sanitized["department_names"] = [str(n) for n in user["department_names"]]
+    if isinstance(user.get("assigned_class_ids"), list):
+        sanitized["assigned_class_ids"] = [int(c) for c in user["assigned_class_ids"]]
+    if isinstance(user.get("assigned_subject_ids"), list):
+        sanitized["assigned_subject_ids"] = [int(s) for s in user["assigned_subject_ids"]]
     return sanitized
 
 

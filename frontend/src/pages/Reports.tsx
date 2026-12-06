@@ -27,7 +27,8 @@ interface CumulativeRow {
 }
 
 export const Reports: React.FC = () => {
-  const { selectedClassId, fetchWithAuth } = useApp();
+  const { selectedClassId, fetchWithAuth, user } = useApp();
+  const isHodOrAdmin = user?.role === 'admin' || user?.role === 'hod';
   const [reportTab, setReportTab] = useState<'daily' | 'cumulative'>('daily');
 
   const [rows, setRows] = useState<AttendanceRow[]>([]);
@@ -44,6 +45,7 @@ export const Reports: React.FC = () => {
   const [endDate, setEndDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [defaultersOnly, setDefaultersOnly] = useState<boolean>(false);
   const [cumulativeRows, setCumulativeRows] = useState<CumulativeRow[]>([]);
+  const [studentSearch, setStudentSearch] = useState<string>('');
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +165,25 @@ export const Reports: React.FC = () => {
       await fetchReportData();
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to update student attendance.'));
+    }
+  };
+
+  const handleToggleLock = async (locked: boolean) => {
+    if (!selectedClassId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await fetchWithAuth(`/api/classes/${selectedClassId}/attendance/lock`, {
+        method: 'POST',
+        body: JSON.stringify({
+          date: targetDate,
+          subject_id: selectedSubjectId ? Number(selectedSubjectId) : null,
+          locked,
+        }),
+      });
+      setNotice(`Attendance session ${locked ? 'locked' : 'unlocked'} for ${targetDate}.`);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to update session lock.'));
     }
   };
 
@@ -320,6 +341,17 @@ export const Reports: React.FC = () => {
                   style={{ width: '48px', padding: '4px 6px', border: '1px solid var(--border)', borderRadius: '6px', background: 'var(--surface)', color: 'var(--text-primary)', textAlign: 'center', fontSize: '0.85rem' }}
                 />
               </div>
+
+              {isHodOrAdmin && (
+                <div style={{ display: 'flex', gap: '0.4rem', marginLeft: 'auto' }}>
+                  <button type="button" className="btn btn-danger" style={{ height: '32px', fontSize: '0.78rem', padding: '0 0.7rem' }} onClick={() => void handleToggleLock(true)}>
+                    Lock Session
+                  </button>
+                  <button type="button" className="btn" style={{ height: '32px', fontSize: '0.78rem', padding: '0 0.7rem' }} onClick={() => void handleToggleLock(false)}>
+                    Unlock Session
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid-3" style={{ gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', marginBottom: 0 }}>
@@ -355,7 +387,17 @@ export const Reports: React.FC = () => {
 
           {/* Daily Table with Manual Mark Actions */}
           <div className="zuzo-card" style={{ marginBottom: 0 }}>
-            <h3 className="zuzo-card-title">Daily Roster &amp; Teacher Manual Override ({targetDate})</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
+              <h3 className="zuzo-card-title" style={{ marginBottom: 0 }}>Daily Roster &amp; Teacher Manual Override ({targetDate})</h3>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Fast search by Roll No. or Name..."
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+                style={{ width: '250px', height: '34px', fontSize: '0.84rem' }}
+              />
+            </div>
 
             <div className="table-container">
               <table className="zuzo-table">
@@ -369,7 +411,12 @@ export const Reports: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row, idx) => (
+                  {rows
+                    .filter((row) => {
+                      const q = studentSearch.trim().toLowerCase();
+                      return !q || row.mssv.toLowerCase().includes(q) || row.full_name.toLowerCase().includes(q);
+                    })
+                    .map((row, idx) => (
                     <tr key={idx}>
                       <td className="mono">{row.mssv}</td>
                       <td style={{ fontWeight: 600 }}>
@@ -447,6 +494,14 @@ export const Reports: React.FC = () => {
                 />
                 <AlertTriangle size={14} color="var(--danger)" /> Defaulters Only (&lt; 75%)
               </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Fast search Roll No. or Name..."
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+                style={{ height: '36px', width: '230px', fontSize: '0.84rem' }}
+              />
             </div>
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
               Showing <strong className="mono">{displayedCumulative.length}</strong> students
@@ -472,7 +527,12 @@ export const Reports: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {displayedCumulative.map((r) => (
+                  {displayedCumulative
+                    .filter((r) => {
+                      const q = studentSearch.trim().toLowerCase();
+                      return !q || r.mssv.toLowerCase().includes(q) || r.full_name.toLowerCase().includes(q);
+                    })
+                    .map((r) => (
                     <tr key={r.student_id}>
                       <td className="mono">{r.mssv}</td>
                       <td style={{ fontWeight: 600 }}>{r.full_name}</td>

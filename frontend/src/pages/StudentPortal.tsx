@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp, getErrorMessage } from '../context/useApp';
 import {
   AttendanceCalendar,
@@ -8,6 +8,8 @@ import { AttachmentPreviewModal } from '../components/AttachmentPreviewModal';
 import {
   BookOpen,
   Calendar,
+  Camera,
+  Square,
   CheckCircle2,
   Clock,
   AlertTriangle,
@@ -130,6 +132,45 @@ interface LeaveApplicationItem {
   created_at: string;
 }
 
+interface StudentDisputeItem {
+  id: number;
+  class_id: number;
+  class_name: string;
+  subject_id?: number | null;
+  subject_name?: string | null;
+  session_date: string;
+  requested_status: string;
+  reason: string;
+  status: string;
+  reviewed_by?: string | null;
+  review_note?: string | null;
+  created_at: string;
+}
+
+interface StudentTimetableSlot {
+  id: number;
+  class_name: string;
+  subject_name: string;
+  subject_code?: string | null;
+  teacher_username?: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  room?: string | null;
+}
+
+interface InstNoticeItem {
+  id: number;
+  title: string;
+  body: string;
+  target_role: string;
+  department_name: string;
+  priority: string;
+  created_by: string;
+  created_at: string;
+}
+
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const API_BASE_URL = 'http://127.0.0.1:8000';
 
 const formatIsoDate = (d: Date): string => {
@@ -142,7 +183,7 @@ const formatIsoDate = (d: Date): string => {
 export const StudentPortal: React.FC = () => {
   const { fetchWithAuth } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'attendance' | 'leaves' | 'notices'>('attendance');
+  const [activeTab, setActiveTab] = useState<'attendance' | 'leaves' | 'disputes' | 'timetable' | 'face_id' | 'notices'>('attendance');
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [startDate, setStartDate] = useState<string>('');
@@ -150,8 +191,35 @@ export const StudentPortal: React.FC = () => {
 
   const [data, setData] = useState<StudentAttendanceResponse | null>(null);
   const [leaves, setLeaves] = useState<LeaveApplicationItem[]>([]);
+  const [disputes, setDisputes] = useState<StudentDisputeItem[]>([]);
+  const [timetable, setTimetable] = useState<StudentTimetableSlot[]>([]);
+  const [instNotices, setInstNotices] = useState<InstNoticeItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Dispute form state
+  const [disputeClassId, setDisputeClassId] = useState<string>('');
+  const [disputeSubjectId, setDisputeSubjectId] = useState<string>('');
+  const [disputeDate, setDisputeDate] = useState<string>(() => formatIsoDate(new Date()));
+  const [disputeRequestedStatus, setDisputeRequestedStatus] = useState<string>('PRESENT');
+  const [disputeReason, setDisputeReason] = useState<string>('');
+  const [disputeFeedback, setDisputeFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Student Self Face ID Enrollment state
+  const [selfEnrollStatus, setSelfEnrollStatus] = useState<{ allowed: boolean; person_key: string; face_enrolled: boolean; image_count: number } | null>(null);
+  const [isFaceCapturing, setIsFaceCapturing] = useState(false);
+  const [faceCount, setFaceCount] = useState(0);
+  const [faceQualityMsg, setFaceQualityMsg] = useState('Look straight at camera under good lighting');
+  const [faceQualityOk, setFaceQualityOk] = useState(false);
+  const [isFaceFinalizing, setIsFaceFinalizing] = useState(false);
+  const [faceEnrollMsg, setFaceEnrollMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const faceVideoRef = useRef<HTMLVideoElement | null>(null);
+  const faceOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const faceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const faceStreamRef = useRef<MediaStream | null>(null);
+  const faceTimerRef = useRef<number | null>(null);
+  const faceInFlightRef = useRef<boolean>(false);
+  const faceCountRef = useRef<number>(0);
 
   // Change password state
   const [showPasswordPanel, setShowPasswordPanel] = useState<boolean>(false);
@@ -188,12 +256,22 @@ export const StudentPortal: React.FC = () => {
     setIsLoading(true);
     setError(null);
     try {
-      const [attRes, leaveRes] = await Promise.all([
+      const [attRes, leaveRes, dispRes, ttRes, notRes, faceSt] = await Promise.all([
         fetchWithAuth<StudentAttendanceResponse>(buildQueryString()),
         fetchWithAuth<{ leaves: LeaveApplicationItem[] }>('/api/student/me/leaves'),
+        fetchWithAuth<{ disputes: StudentDisputeItem[] }>('/api/student/me/disputes'),
+        fetchWithAuth<{ slots: StudentTimetableSlot[] }>('/api/timetable'),
+        fetchWithAuth<{ notices: InstNoticeItem[] }>('/api/notices'),
+        fetchWithAuth<{ allowed: boolean; person_key: string; face_enrolled: boolean; image_count: number }>('/api/student/me/face-enroll/status'),
       ]);
       setData(attRes);
       setLeaves(leaveRes.leaves);
+      setDisputes(dispRes.disputes || []);
+      setTimetable(ttRes.slots || []);
+      setInstNotices(notRes.notices || []);
+      setSelfEnrollStatus(faceSt);
+      setFaceCount(faceSt.image_count || 0);
+      faceCountRef.current = faceSt.image_count || 0;
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to load your attendance records.'));
     } finally {
@@ -205,13 +283,26 @@ export const StudentPortal: React.FC = () => {
     let active = true;
     const load = async () => {
       try {
-        const [attRes, leaveRes] = await Promise.all([
+        const [attRes, leaveRes, dispRes, ttRes, notRes, faceSt] = await Promise.all([
           fetchWithAuth<StudentAttendanceResponse>(buildQueryString()),
           fetchWithAuth<{ leaves: LeaveApplicationItem[] }>('/api/student/me/leaves'),
+          fetchWithAuth<{ disputes: StudentDisputeItem[] }>('/api/student/me/disputes'),
+          fetchWithAuth<{ slots: StudentTimetableSlot[] }>('/api/timetable'),
+          fetchWithAuth<{ notices: InstNoticeItem[] }>('/api/notices'),
+          fetchWithAuth<{ allowed: boolean; person_key: string; face_enrolled: boolean; image_count: number }>('/api/student/me/face-enroll/status'),
         ]);
         if (!active) return;
         setData(attRes);
         setLeaves(leaveRes.leaves);
+        setDisputes(dispRes.disputes || []);
+        setTimetable(ttRes.slots || []);
+        setInstNotices(notRes.notices || []);
+        setSelfEnrollStatus(faceSt);
+        setFaceCount(faceSt.image_count || 0);
+        faceCountRef.current = faceSt.image_count || 0;
+        if (attRes.enrolled_classes?.length) {
+          setDisputeClassId((prev) => prev || String(attRes.enrolled_classes[0].id));
+        }
         setError(null);
       } catch (err: unknown) {
         if (!active) return;
@@ -223,6 +314,173 @@ export const StudentPortal: React.FC = () => {
       active = false;
     };
   }, [fetchWithAuth, buildQueryString]);
+
+  const handleSubmitDispute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetClassId = disputeClassId ? Number(disputeClassId) : data?.enrolled_classes?.[0]?.id;
+    if (!targetClassId) return;
+    setDisputeFeedback(null);
+    try {
+      await fetchWithAuth('/api/student/me/disputes', {
+        method: 'POST',
+        body: JSON.stringify({
+          class_id: targetClassId,
+          subject_id: disputeSubjectId ? Number(disputeSubjectId) : null,
+          date: disputeDate,
+          requested_status: disputeRequestedStatus,
+          reason: disputeReason,
+        }),
+      });
+      setDisputeReason('');
+      setDisputeFeedback({ type: 'success', text: 'Attendance dispute submitted for HOD/Teacher review.' });
+      await refreshAll();
+    } catch (err: unknown) {
+      setDisputeFeedback({ type: 'error', text: getErrorMessage(err, 'Failed to submit dispute.') });
+    }
+  };
+
+  const stopSelfFaceWebcam = useCallback(() => {
+    if (faceTimerRef.current !== null) {
+      window.clearInterval(faceTimerRef.current);
+      faceTimerRef.current = null;
+    }
+    if (faceStreamRef.current) {
+      faceStreamRef.current.getTracks().forEach((t) => t.stop());
+      faceStreamRef.current = null;
+    }
+    if (faceVideoRef.current) {
+      faceVideoRef.current.srcObject = null;
+    }
+    const overlay = faceOverlayRef.current;
+    if (overlay) {
+      overlay.getContext('2d')?.clearRect(0, 0, overlay.width, overlay.height);
+    }
+    faceInFlightRef.current = false;
+    setIsFaceCapturing(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSelfFaceWebcam();
+    };
+  }, [stopSelfFaceWebcam]);
+
+  const sendSelfFaceFrame = async (forceSave = false) => {
+    if (faceInFlightRef.current) return;
+    const video = faceVideoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    if (!faceCanvasRef.current) {
+      faceCanvasRef.current = document.createElement('canvas');
+    }
+    const canvas = faceCanvasRef.current;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.save();
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+    faceInFlightRef.current = true;
+    try {
+      const saveIfValid = forceSave || faceCountRef.current < 8;
+      const res = await fetchWithAuth<{
+        ok: boolean;
+        message: string;
+        image_count: number;
+        bbox: number[] | null;
+        frame_width: number;
+        frame_height: number;
+      }>('/api/student/me/face-enroll/frame', {
+        method: 'POST',
+        body: JSON.stringify({ image_base64: dataUrl, save_if_valid: saveIfValid }),
+      });
+      setFaceQualityOk(Boolean(res.ok));
+      setFaceQualityMsg(
+        res.image_count >= 8 && !forceSave
+          ? '8 / 8 valid photos captured! Click Verify & Enroll Face ID.'
+          : res.message || 'Scanning...'
+      );
+      setFaceCount(res.image_count);
+      faceCountRef.current = res.image_count;
+
+      const overlay = faceOverlayRef.current;
+      if (overlay && faceVideoRef.current && res.frame_width && res.frame_height) {
+        const w = faceVideoRef.current.clientWidth || res.frame_width;
+        const h = faceVideoRef.current.clientHeight || res.frame_height;
+        if (overlay.width !== w || overlay.height !== h) {
+          overlay.width = w;
+          overlay.height = h;
+        }
+        const octx = overlay.getContext('2d');
+        if (octx) {
+          octx.clearRect(0, 0, w, h);
+          if (res.bbox) {
+            const [bx, by, bw, bh] = res.bbox;
+            const sx = w / res.frame_width;
+            const sy = h / res.frame_height;
+            octx.strokeStyle = res.ok ? '#22c55e' : '#f59e0b';
+            octx.lineWidth = 3;
+            octx.strokeRect(bx * sx, by * sy, bw * sx, bh * sy);
+          }
+        }
+      }
+    } catch (err: unknown) {
+      console.error('Self face frame error:', err);
+    } finally {
+      faceInFlightRef.current = false;
+    }
+  };
+
+  const handleStartSelfFaceEnroll = async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setFaceEnrollMsg({ type: 'error', text: 'Browser camera is unavailable. Please use Chrome/Edge on localhost.' });
+      return;
+    }
+    setFaceEnrollMsg(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 360 } },
+        audio: false,
+      });
+      faceStreamRef.current = stream;
+      setIsFaceCapturing(true);
+      window.setTimeout(async () => {
+        if (faceVideoRef.current) {
+          faceVideoRef.current.srcObject = stream;
+          await faceVideoRef.current.play().catch(() => {});
+        }
+        if (faceTimerRef.current !== null) window.clearInterval(faceTimerRef.current);
+        faceTimerRef.current = window.setInterval(() => {
+          void sendSelfFaceFrame(false);
+        }, 450);
+      }, 60);
+    } catch (err: unknown) {
+      stopSelfFaceWebcam();
+      setFaceEnrollMsg({ type: 'error', text: getErrorMessage(err, 'Unable to open webcam.') });
+    }
+  };
+
+  const handleFinalizeSelfFace = async () => {
+    stopSelfFaceWebcam();
+    setIsFaceFinalizing(true);
+    setFaceEnrollMsg(null);
+    try {
+      const res = await fetchWithAuth<{ ok: boolean; message?: string }>('/api/student/me/face-enroll/finalize', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setFaceEnrollMsg({ type: res.ok ? 'success' : 'error', text: res.message || 'Face ID enrolled successfully.' });
+      await refreshAll();
+    } catch (err: unknown) {
+      setFaceEnrollMsg({ type: 'error', text: getErrorMessage(err, 'Failed to enroll Face ID.') });
+    } finally {
+      setIsFaceFinalizing(false);
+    }
+  };
 
   const applyDatePreset = (preset: 'all' | '30d' | '7d' | 'today') => {
     if (preset === 'all') {
@@ -499,11 +757,35 @@ export const StudentPortal: React.FC = () => {
         </button>
         <button
           type="button"
+          className={`btn ${activeTab === 'disputes' ? 'btn-primary' : ''}`}
+          onClick={() => setActiveTab('disputes')}
+          style={{ gap: '0.45rem' }}
+        >
+          Attendance Disputes ({disputes.length})
+        </button>
+        <button
+          type="button"
+          className={`btn ${activeTab === 'timetable' ? 'btn-primary' : ''}`}
+          onClick={() => setActiveTab('timetable')}
+          style={{ gap: '0.45rem' }}
+        >
+          My Timetable ({timetable.length})
+        </button>
+        <button
+          type="button"
+          className={`btn ${activeTab === 'face_id' ? 'btn-primary' : ''}`}
+          onClick={() => setActiveTab('face_id')}
+          style={{ gap: '0.45rem' }}
+        >
+          <Camera size={16} /> Self Face ID ({student?.face_enrolled ? 'Enrolled' : 'Setup'})
+        </button>
+        <button
+          type="button"
           className={`btn ${activeTab === 'notices' ? 'btn-primary' : ''}`}
           onClick={() => setActiveTab('notices')}
           style={{ gap: '0.45rem' }}
         >
-          <Sparkles size={16} /> Upcoming Holidays & Events ({upcomingEvents.length})
+          <Sparkles size={16} /> Notices &amp; Holidays ({instNotices.length + upcomingEvents.length})
         </button>
       </div>
 
@@ -1157,10 +1439,251 @@ export const StudentPortal: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: UPCOMING HOLIDAYS & EVENTS NOTICEBOARD */}
-      {activeTab === 'notices' && (
+      {/* TAB 2B: ATTENDANCE DISPUTES */}
+      {activeTab === 'disputes' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <h3 className="zuzo-card-title">Raise Attendance Dispute / Correction</h3>
+            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+              Were you present in class when marked absent or missed by camera? Submit a dispute for HOD/Admin approval.
+            </p>
+            {disputeFeedback && (
+              <div style={{
+                padding: '0.75rem 1rem',
+                borderRadius: '8px',
+                marginBottom: '1rem',
+                backgroundColor: disputeFeedback.type === 'success' ? 'var(--success-bg)' : 'var(--danger-bg)',
+                color: disputeFeedback.type === 'success' ? 'var(--success)' : 'var(--danger)',
+              }}>
+                {disputeFeedback.text}
+              </div>
+            )}
+            <form onSubmit={handleSubmitDispute} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+              <div>
+                <label className="form-label">Class</label>
+                <select className="form-input" value={disputeClassId} onChange={(e) => setDisputeClassId(e.target.value)} required>
+                  {enrolledClasses.map((c) => (
+                    <option key={c.id} value={c.id}>{c.class_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Subject (optional)</label>
+                <select className="form-input" value={disputeSubjectId} onChange={(e) => setDisputeSubjectId(e.target.value)}>
+                  <option value="">All / General Session</option>
+                  {(data?.enrolled_subjects || []).map((s) => (
+                    <option key={s.id} value={s.id}>{s.subject_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Date *</label>
+                <input className="form-input" type="date" value={disputeDate} onChange={(e) => setDisputeDate(e.target.value)} required />
+              </div>
+              <div>
+                <label className="form-label">Claimed Status</label>
+                <select className="form-input" value={disputeRequestedStatus} onChange={(e) => setDisputeRequestedStatus(e.target.value)}>
+                  <option value="PRESENT">PRESENT</option>
+                  <option value="LATE">LATE</option>
+                </select>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <label className="form-label">Reason & Proof Notes *</label>
+                <input className="form-input" placeholder="e.g. Attended 10:00 AM lecture in Lab-2, camera missed back row" value={disputeReason} onChange={(e) => setDisputeReason(e.target.value)} required />
+              </div>
+              <button type="submit" className="btn btn-primary">Submit Dispute</button>
+            </form>
+          </div>
+
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <h3 className="zuzo-card-title">My Submitted Disputes ({disputes.length})</h3>
+            <div className="table-container">
+              <table className="zuzo-table">
+                <thead>
+                  <tr>
+                    <th>Session Date</th>
+                    <th>Class / Subject</th>
+                    <th>Requested</th>
+                    <th>Reason</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {disputes.length === 0 ? (
+                    <tr><td colSpan={5} style={{ color: 'var(--text-muted)' }}>No attendance disputes raised yet.</td></tr>
+                  ) : (
+                    disputes.map((d) => (
+                      <tr key={d.id}>
+                        <td className="mono">{d.session_date}</td>
+                        <td>{d.class_name}{d.subject_name ? ` · ${d.subject_name}` : ''}</td>
+                        <td><span className="badge badge-late">{d.requested_status}</span></td>
+                        <td>{d.reason}</td>
+                        <td>
+                          <span className={`badge ${d.status === 'APPROVED' ? 'badge-present' : d.status === 'REJECTED' ? 'badge-absent' : 'badge-late'}`}>
+                            {d.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2C: PERSONAL TIMETABLE */}
+      {activeTab === 'timetable' && (
         <div className="zuzo-card" style={{ marginBottom: 0 }}>
-          <h3 className="zuzo-card-title">Upcoming Holidays & Campus Events</h3>
+          <h3 className="zuzo-card-title">My Weekly Timetable</h3>
+          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+            Weekly lecture slots configured for your enrolled classes and subjects.
+          </p>
+          <div className="table-container">
+            <table className="zuzo-table">
+              <thead>
+                <tr>
+                  <th>Day</th>
+                  <th>Time</th>
+                  <th>Subject</th>
+                  <th>Class</th>
+                  <th>Faculty</th>
+                  <th>Room</th>
+                </tr>
+              </thead>
+              <tbody>
+                {timetable.length === 0 ? (
+                  <tr><td colSpan={6} style={{ color: 'var(--text-muted)' }}>No timetable slots scheduled yet.</td></tr>
+                ) : (
+                  timetable.map((slot) => (
+                    <tr key={slot.id}>
+                      <td><strong>{DAY_NAMES[slot.day_of_week] ?? slot.day_of_week}</strong></td>
+                      <td className="mono">{slot.start_time} – {slot.end_time}</td>
+                      <td>{slot.subject_code ? `${slot.subject_code} · ` : ''}{slot.subject_name}</td>
+                      <td>{slot.class_name}</td>
+                      <td>{slot.teacher_username || '-'}</td>
+                      <td>{slot.room || '-'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2D: STUDENT SELF FACE ID ENROLLMENT */}
+      {activeTab === 'face_id' && (
+        <div className="zuzo-card" style={{ marginBottom: 0 }}>
+          <h3 className="zuzo-card-title">Self Face ID Registration</h3>
+          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+            Capture 8 clear webcam photos to register your Face ID ({selfEnrollStatus?.person_key || student?.mssv}). Duplicate faces matching another student profile are automatically rejected.
+          </p>
+
+          {faceEnrollMsg && (
+            <div style={{
+              padding: '0.85rem 1rem',
+              borderRadius: '8px',
+              marginBottom: '1rem',
+              backgroundColor: faceEnrollMsg.type === 'success' ? 'var(--success-bg)' : 'var(--danger-bg)',
+              color: faceEnrollMsg.type === 'success' ? 'var(--success)' : 'var(--danger)',
+              fontWeight: 500,
+            }}>
+              {faceEnrollMsg.text}
+            </div>
+          )}
+
+          {selfEnrollStatus && !selfEnrollStatus.allowed ? (
+            <div style={{ padding: '1rem', backgroundColor: 'var(--danger-bg)', color: 'var(--danger)', borderRadius: '8px' }}>
+              Student self face enrollment is disabled by institutional policy. Please contact your teacher for face registration.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 420px) 1fr', gap: '1.25rem', alignItems: 'start' }}>
+              <div>
+                <div style={{ width: '100%', height: '250px', backgroundColor: '#090d16', borderRadius: '10px', overflow: 'hidden', position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {isFaceCapturing ? (
+                    <>
+                      <video ref={faceVideoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
+                      <canvas ref={faceOverlayRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+                    </>
+                  ) : (
+                    <div style={{ color: '#9ca3af', textAlign: 'center', padding: '1rem' }}>
+                      <Camera size={36} style={{ margin: '0 auto 0.5rem' }} />
+                      <div style={{ fontSize: '0.85rem' }}>Click Start Self Camera to capture your 8 Face ID photos.</div>
+                    </div>
+                  )}
+                </div>
+                <div style={{ marginTop: '0.75rem', padding: '0.6rem 0.75rem', borderRadius: '8px', backgroundColor: faceQualityOk ? 'var(--success-bg)' : 'var(--surface-raised)', fontSize: '0.82rem' }}>
+                  <strong>Captured: {faceCount} / 8</strong> · {faceQualityMsg}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ fontSize: '0.88rem' }}>
+                  <strong>Biometric Identity Key:</strong> <span className="mono">{selfEnrollStatus?.person_key || '--'}</span>
+                </div>
+                <div style={{ fontSize: '0.88rem' }}>
+                  <strong>Current Status:</strong>{' '}
+                  <span className={`badge ${student?.face_enrolled ? 'badge-present' : 'badge-late'}`}>
+                    {student?.face_enrolled ? 'ENROLLED (Re-enroll allowed)' : 'NOT ENROLLED YET'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+                  {!isFaceCapturing ? (
+                    <button type="button" className="btn btn-primary" onClick={() => void handleStartSelfFaceEnroll()} style={{ gap: '0.4rem' }}>
+                      <Camera size={15} /> Start Self Camera
+                    </button>
+                  ) : (
+                    <>
+                      <button type="button" className="btn" onClick={() => void sendSelfFaceFrame(true)}>
+                        Capture Frame Now
+                      </button>
+                      <button type="button" className="btn btn-danger" onClick={stopSelfFaceWebcam} style={{ gap: '0.4rem' }}>
+                        <Square size={14} /> Stop Camera
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isFaceFinalizing || faceCount < 8}
+                    onClick={() => void handleFinalizeSelfFace()}
+                  >
+                    {isFaceFinalizing ? 'Verifying & Checking Duplicates...' : 'Verify & Enroll Face ID'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: NOTICES & UPCOMING HOLIDAYS NOTICEBOARD */}
+      {activeTab === 'notices' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <h3 className="zuzo-card-title">Departmental &amp; Institutional Notices ({instNotices.length})</h3>
+            {instNotices.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No official notices posted for your department yet.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {instNotices.map((n) => (
+                  <div key={n.id} style={{ padding: '0.85rem', borderRadius: '8px', border: '1px solid var(--border)', backgroundColor: '#f8fafc' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong>{n.title}</strong>
+                      <span className={`badge ${n.priority === 'URGENT' ? 'badge-absent' : 'badge-late'}`}>{n.priority}</span>
+                    </div>
+                    <p style={{ margin: '0.35rem 0', fontSize: '0.86rem' }}>{n.body}</p>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{n.department_name} · By {n.created_by}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <h3 className="zuzo-card-title">Upcoming Holidays &amp; Campus Events</h3>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
             Institutional holidays and special events published by your faculty/administration. Holidays are automatically excused on your attendance calendar.
           </p>
@@ -1201,6 +1724,7 @@ export const StudentPortal: React.FC = () => {
               ))}
             </div>
           )}
+          </div>
         </div>
       )}
 

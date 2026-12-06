@@ -43,6 +43,7 @@ from services.leave_service import (
     list_student_leaves,
     list_staff_leaves,
     review_leave_application,
+    escalate_leave_application,
     get_leave_attachment_for_viewer,
     withdraw_student_leave,
 )
@@ -60,9 +61,52 @@ from services.report_service import (
     get_class_daily_attendance,
     get_class_cumulative_report,
 )
+from services.scope_service import (
+    get_user_scope,
+    assert_department_access,
+    assert_class_access,
+    assert_subject_access,
+    get_all_policies,
+    get_policy_bool,
+    update_policies,
+    list_notifications,
+    mark_notifications_read,
+    check_attendance_window,
+)
+from services.institution_service import (
+    list_departments,
+    create_department,
+    delete_department,
+    list_programs,
+    create_program,
+    assign_user_departments,
+    create_hod_teacher_account,
+    list_teachers_in_scope,
+    create_hierarchical_class,
+    list_classes_for_user,
+    list_faculty_assignments,
+    create_faculty_assignment,
+    delete_faculty_assignment,
+    get_hod_dashboard,
+    list_notices,
+    create_notice,
+    delete_notice,
+)
+from services.academics_service import (
+    list_timetable_slots,
+    create_timetable_slot,
+    delete_timetable_slot,
+    list_substitutions,
+    create_substitution,
+    set_session_lock,
+    transfer_student_section,
+    submit_correction_or_dispute,
+    list_corrections_and_disputes,
+    review_correction_or_dispute,
+)
 
 # Import authentication helpers
-from app.auth import can_perform, PERMISSIONS, ROLE_ADMIN, ROLE_TEACHER, ROLE_STUDENT
+from app.auth import can_perform, PERMISSIONS, ROLE_ADMIN, ROLE_HOD, ROLE_TEACHER, ROLE_STUDENT
 from app.user_store import authenticate_user, get_user_by_username, get_user_by_id, change_user_password
 from app.integrity import validate_integrity
 from app.database import get_connection, write_audit_log
@@ -263,12 +307,74 @@ def check_permission(user: dict, required_permission: str):
         )
 
 def check_staff(user: dict):
-    """Reject non-staff roles (such as students) from teacher/admin read endpoints."""
-    if user.get("role") not in {ROLE_ADMIN, ROLE_TEACHER}:
+    """Reject non-staff roles (such as students) from teacher/HOD/admin read endpoints."""
+    if user.get("role") not in {ROLE_ADMIN, ROLE_HOD, ROLE_TEACHER}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Staff or admin privileges are required for this resource."
+            detail="Staff, HOD, or admin privileges are required for this resource."
         )
+
+
+def check_any_permission(user: dict, permissions: List[str]):
+    role = user.get("role")
+    if not any(can_perform(role, perm) for perm in permissions):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account does not have permission to perform this action."
+        )
+
+
+def _assert_class_scope(user: dict, class_id: int) -> dict:
+    try:
+        return assert_class_access(user, class_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+def _assert_subject_scope(user: dict, subject_id: Optional[int]) -> None:
+    if subject_id is None:
+        return
+    try:
+        assert_subject_access(user, subject_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+def _assert_student_scope(user: dict, student_id: int) -> None:
+    scope = get_user_scope(user)
+    if scope["all_access"]:
+        return
+    conn = get_connection()
+    try:
+        exists = conn.execute("SELECT id FROM students WHERE id = ?", (student_id,)).fetchone()
+        if not exists:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+        cids = scope["class_ids"] or []
+        if not cids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this student.")
+        placeholders = ",".join("?" for _ in cids)
+        row = conn.execute(
+            f"SELECT 1 FROM class_students WHERE student_id = ? AND class_id IN ({placeholders}) LIMIT 1",
+            [int(student_id), *cids],
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Student is outside your assigned classes/department.")
+    finally:
+        conn.close()
+
+
+def _assert_student_mssv_scope(user: dict, mssv: str) -> None:
+    scope = get_user_scope(user)
+    if scope["all_access"]:
+        return
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT id FROM students WHERE mssv = ?", (mssv.strip(),)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    finally:
+        conn.close()
+    _assert_student_scope(user, int(row[0]))
 
 # -----------------------------------------------------------------------------
 # 1. AUTHENTICATION ENDPOINTS
@@ -323,9 +429,7 @@ async def me(current_user: dict = Depends(get_current_user)):
 async def get_classes(current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
     try:
-        classes_df = class_service.get_classes()
-        result = classes_df.to_dict(orient="records")
-        return {"classes": result}
+        return {"classes": list_classes_for_user(current_user)}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -334,36 +438,37 @@ async def get_classes(current_user: dict = Depends(get_current_user)):
 
 @app.post("/api/classes")
 async def create_class(payload: dict, current_user: dict = Depends(get_current_user)):
-    check_permission(current_user, "class.delete")  # Admin class management permission
+    check_permission(current_user, "class.manage")
     class_name = payload.get("class_name", "").strip()
-    if not class_name:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Class name cannot be empty."
+    raw_dept = payload.get("department_id")
+    raw_prog = payload.get("program_id")
+    raw_sem = payload.get("semester")
+    department_id = int(raw_dept) if raw_dept not in (None, "", 0, "0") else None
+    program_id = int(raw_prog) if raw_prog not in (None, "", 0, "0") else None
+    semester = int(raw_sem) if raw_sem not in (None, "", 0, "0") else None
+    try:
+        return create_hierarchical_class(
+            class_name=class_name,
+            department_id=department_id,
+            program_id=program_id,
+            academic_year=payload.get("academic_year"),
+            semester=semester,
+            section=payload.get("section"),
+            acting_user=current_user,
         )
-    
-    # Check duplicate class name
-    classes_df = class_service.get_classes()
-    classes = classes_df.to_dict(orient="records")
-    for c in classes:
-        name = c["class_name"]
-        if name.lower() == class_name.lower():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Class name already exists."
-            )
-            
-    class_id = class_service.create_class(class_name)
-    if not class_id:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to create class."
-        )
-    return {"id": class_id, "class_name": class_name}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 @app.delete("/api/classes/{class_id}")
 async def delete_class(class_id: int, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "class.delete")
+    _assert_class_scope(current_user, class_id)
     try:
         class_service.delete_class(class_id)
         return {"ok": True}
@@ -376,6 +481,7 @@ async def delete_class(class_id: int, current_user: dict = Depends(get_current_u
 @app.get("/api/classes/{class_id}/summary")
 async def get_class_summary(class_id: int, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
     classes_df = class_service.get_classes()
     classes = classes_df.to_dict(orient="records")
     target_class = None
@@ -418,6 +524,7 @@ async def get_class_summary(class_id: int, current_user: dict = Depends(get_curr
 @app.get("/api/classes/{class_id}/roster")
 async def get_class_roster(class_id: int, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
     try:
         roster_df = class_service.get_class_roster(class_id)
         roster = roster_df.to_dict(orient="records")
@@ -450,6 +557,7 @@ async def get_roster_template(current_user: dict = Depends(get_current_user)):
 @app.post("/api/classes/{class_id}/roster/default")
 async def apply_default_roster(class_id: int, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "roster.import")
+    _assert_class_scope(current_user, class_id)
     from src.recognize import load_db
     try:
         db = load_db()
@@ -468,6 +576,7 @@ async def apply_default_roster(class_id: int, current_user: dict = Depends(get_c
 @app.post("/api/classes/{class_id}/roster/import")
 async def import_roster(class_id: int, file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "roster.import")
+    _assert_class_scope(current_user, class_id)
     contents = await file.read()
     
     try:
@@ -519,11 +628,31 @@ async def import_roster(class_id: int, file: UploadFile = File(...), current_use
 @app.get("/api/students")
 async def get_students(face: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    scope = get_user_scope(current_user)
     try:
+        allowed_sids = None
+        if not scope["all_access"]:
+            cids = scope["class_ids"] or []
+            if not cids:
+                return {"students": []}
+            conn = get_connection()
+            try:
+                placeholders = ",".join("?" for _ in cids)
+                allowed_sids = {
+                    int(r[0])
+                    for r in conn.execute(
+                        f"SELECT DISTINCT student_id FROM class_students WHERE class_id IN ({placeholders})",
+                        cids,
+                    ).fetchall()
+                }
+            finally:
+                conn.close()
         all_students_df = student_service.get_all_students()
         all_students = all_students_df.to_dict(orient="records")
         result = []
         for s in all_students:
+            if allowed_sids is not None and int(s.get("id") or 0) not in allowed_sids:
+                continue
             db_key = s.get("db_key")
             if face == "missing" and db_key and str(db_key).strip():
                 continue
@@ -544,6 +673,7 @@ async def get_students(face: Optional[str] = None, current_user: dict = Depends(
 @app.post("/api/students/{mssv}/face-link")
 async def face_link(mssv: str, payload: dict, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "face.register")
+    _assert_student_mssv_scope(current_user, mssv)
     db_key = payload.get("db_key", "").strip()
     if not db_key:
         raise HTTPException(
@@ -563,6 +693,7 @@ async def face_link(mssv: str, payload: dict, current_user: dict = Depends(get_c
 @app.post("/api/classes/{class_id}/students")
 async def ensure_student_in_class(class_id: int, payload: dict, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "face.register")
+    _assert_class_scope(current_user, class_id)
     full_name = payload.get("full_name", "").strip()
     db_key = payload.get("db_key", "").strip()
     mssv = payload.get("mssv", "").strip() or None
@@ -588,6 +719,7 @@ async def ensure_student_in_class(class_id: int, payload: dict, current_user: di
 @app.get("/api/classes/{class_id}/camera/preflight")
 async def get_camera_preflight(class_id: int, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
     try:
         res = get_native_camera_preflight(class_id=class_id)
         return res
@@ -600,6 +732,7 @@ async def get_camera_preflight(class_id: int, current_user: dict = Depends(get_c
 @app.post("/api/classes/{class_id}/camera/start")
 async def start_camera(class_id: int, payload: dict, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "attendance.run")
+    _assert_class_scope(current_user, class_id)
     
     # Check if face enrollment capture is currently running
     if process_registry["capture_mode"]:
@@ -609,9 +742,17 @@ async def start_camera(class_id: int, payload: dict, current_user: dict = Depend
         )
         
     camera_index = int(payload.get("camera_index", 0))
+    stream_url = (payload.get("stream_url") or "").strip() or None
     deadline_hour = int(payload.get("deadline_hour", 8))
     deadline_minute = int(payload.get("deadline_minute", 0))
     profile = payload.get("profile", "default")
+
+    win = check_attendance_window(class_id=class_id)
+    if not win["open"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=win["message"],
+        )
     
     # Check Roster and Embeddings
     preflight = get_native_camera_preflight(class_id=class_id)
@@ -640,7 +781,8 @@ async def start_camera(class_id: int, payload: dict, current_user: dict = Depend
             class_id=class_id,
             deadline_hour=deadline_hour,
             deadline_minute=deadline_minute,
-            profile=profile
+            profile=profile,
+            stream_url=stream_url,
         )
     except Exception as e:
         raise HTTPException(
@@ -673,6 +815,7 @@ async def get_camera_status():
 @app.post("/api/classes/{class_id}/camera/reset")
 async def reset_camera_session(class_id: int, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "attendance.run")
+    _assert_class_scope(current_user, class_id)
     from src.recognize import reset_trackers
     reset_trackers()
     return {"ok": True}
@@ -680,10 +823,19 @@ async def reset_camera_session(class_id: int, current_user: dict = Depends(get_c
 @app.post("/api/classes/{class_id}/camera/frame")
 async def process_browser_camera_frame(class_id: int, payload: dict, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "attendance.run")
+    _assert_class_scope(current_user, class_id)
     deadline_hour = int(payload.get("deadline_hour", 8))
     deadline_minute = int(payload.get("deadline_minute", 0))
     raw_subject_id = payload.get("subject_id")
     subject_id = int(raw_subject_id) if raw_subject_id not in (None, "", 0, "0") else None
+    _assert_subject_scope(current_user, subject_id)
+
+    win = check_attendance_window(class_id=class_id, subject_id=subject_id)
+    if not win["open"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=win["message"],
+        )
 
     try:
         frame = _decode_base64_image(payload.get("image_base64", ""))
@@ -747,6 +899,8 @@ async def get_today_attendance(
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     try:
         df = attendance_service.get_full_attendance(
             class_id, deadline_hour, deadline_minute, subject_id=subject_id
@@ -791,6 +945,8 @@ async def clear_today_attendance(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "attendance.clear")
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     try:
         attendance_service.clear_today(class_id, subject_id=subject_id)
         from src.recognize import reset_trackers
@@ -809,6 +965,8 @@ async def export_attendance_csv(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "report.export")
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     export_dir = Path("reports")
     export_dir.mkdir(exist_ok=True)
     suffix = f"_sub_{subject_id}" if subject_id is not None else ""
@@ -975,26 +1133,32 @@ async def finalize_enrollment(payload: dict, current_user: dict = Depends(get_cu
     stop_native_capture_session(process_registry)
     process_registry["capture_mode"] = False
     
-    # Run finalization (preprocess + embedding extraction + save pkl)
+    # Run finalization (preprocess + embedding extraction + duplicate rejection + save pkl)
     try:
         res = await asyncio.to_thread(finalize_face_registration, person_key, start_index)
-        
-        # Reload Face DB
-        from src.recognize import reload_db, reset_trackers
-        reload_db()
-        reset_trackers()
-        
-        return {
-            "ok": res.ok,
-            "stage": res.stage,
-            "message": res.message,
-            "valid_images": res.valid_images
-        }
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to preprocess images and extract embeddings: {str(e)}"
         )
+
+    if not res.ok and res.stage == "duplicate_face":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=res.message,
+        )
+
+    if res.ok:
+        from src.recognize import reload_db, reset_trackers
+        reload_db()
+        reset_trackers()
+
+    return {
+        "ok": res.ok,
+        "stage": res.stage,
+        "message": res.message,
+        "valid_images": res.valid_images
+    }
 
 @app.post("/api/faces/enroll/cancel")
 async def cancel_enrollment(payload: dict, current_user: dict = Depends(get_current_user)):
@@ -1019,9 +1183,16 @@ async def cancel_enrollment(payload: dict, current_user: dict = Depends(get_curr
 @app.get("/api/recognition/stats")
 async def get_recognition_stats(class_id: Optional[int] = None, limit: int = 50, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    scope = get_user_scope(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
     try:
         df = attendance_service.get_recognition_stats(class_id, limit)
-        return {"rows": df.to_dict(orient="records")}
+        rows = df.to_dict(orient="records")
+        if not scope["all_access"] and class_id is None:
+            allowed_cids = set(scope["class_ids"] or [])
+            rows = [r for r in rows if r.get("class_id") in allowed_cids]
+        return {"rows": rows}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1031,6 +1202,9 @@ async def get_recognition_stats(class_id: Optional[int] = None, limit: int = 50,
 @app.get("/api/recognition/events")
 async def get_recognition_events(class_id: Optional[int] = None, limit: int = 100, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
+    scope = get_user_scope(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
     # Fetch raw recognition event rows from SQLite DB
     conn = get_connection()
     try:
@@ -1044,6 +1218,20 @@ async def get_recognition_events(class_id: Optional[int] = None, limit: int = 10
                 ORDER BY created_at DESC LIMIT ?
             """
             cursor = conn.execute(query, (class_id, limit))
+        elif not scope["all_access"]:
+            cids = scope["class_ids"] or []
+            if not cids:
+                return {"rows": []}
+            placeholders = ",".join("?" for _ in cids)
+            query = f"""
+                SELECT id, class_id, student_db_key, decision, confidence, distance, gap, 
+                       created_at, liveness_score, liveness_label, attack_type, attendance_logged,
+                       live_score, print_score, replay_score, spoof_score
+                FROM recognition_events
+                WHERE class_id IN ({placeholders})
+                ORDER BY created_at DESC LIMIT ?
+            """
+            cursor = conn.execute(query, [*cids, limit])
         else:
             query = """
                 SELECT id, class_id, student_db_key, decision, confidence, distance, gap, 
@@ -1072,10 +1260,48 @@ async def get_recognition_events(class_id: Optional[int] = None, limit: int = 10
 
 @app.get("/api/audit/logs")
 async def get_audit_logs(limit: int = 50, current_user: dict = Depends(get_current_user)):
-    check_permission(current_user, "admin.users")
+    check_any_permission(current_user, ["audit.view_all", "audit.view_dept"])
+    scope = get_user_scope(current_user)
     try:
-        df = audit_service.get_recent_logs(limit)
-        return {"rows": df.to_dict(orient="records")}
+        fetch_limit = limit if scope["all_access"] else max(limit * 4, 200)
+        df = audit_service.get_recent_logs(fetch_limit)
+        rows = df.to_dict(orient="records")
+        if not scope["all_access"]:
+            dids = set(scope["department_ids"] or [])
+            cids = set(scope["class_ids"] or [])
+            conn = get_connection()
+            try:
+                class_names = {
+                    r[0]
+                    for r in conn.execute(
+                        f"SELECT class_name FROM classes WHERE id IN ({','.join('?' for _ in cids)})",
+                        list(cids),
+                    ).fetchall()
+                } if cids else set()
+                dept_codes = {
+                    r[0]
+                    for r in conn.execute(
+                        f"SELECT code FROM departments WHERE id IN ({','.join('?' for _ in dids)})",
+                        list(dids),
+                    ).fetchall()
+                } if dids else set()
+            finally:
+                conn.close()
+            scoped = []
+            for r in rows:
+                eid = str(r.get("entity_id") or "")
+                etype = str(r.get("entity_type") or "")
+                details = str(r.get("details") or "")
+                matched = (
+                    (etype == "class" and eid.isdigit() and int(eid) in cids)
+                    or any(f"class={cn}" in details or cn in details for cn in class_names)
+                    or any(f"dept={dc}" in details or f"department={dc}" in details for dc in dept_codes)
+                    or r.get("department_id") in dids
+                )
+                if matched:
+                    scoped.append(r)
+            rows = scoped[:limit]
+        return {"rows": rows}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1084,7 +1310,7 @@ async def get_audit_logs(limit: int = 50, current_user: dict = Depends(get_curre
 
 @app.post("/api/integrity/check")
 async def check_integrity(current_user: dict = Depends(get_current_user)):
-    check_permission(current_user, "admin.users")
+    check_permission(current_user, "system.integrity")
     try:
         report = validate_integrity()
         return {
@@ -1202,18 +1428,35 @@ async def get_student_self_attendance(
 @app.get("/api/subjects")
 async def get_all_subjects(class_id: Optional[int] = None, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
-    return {"subjects": list_subjects(class_id)}
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    subjects = list_subjects(class_id)
+    scope = get_user_scope(current_user)
+    if not scope["all_access"]:
+        if scope["role"] == ROLE_TEACHER:
+            allowed_sids = set(scope["subject_ids"] or [])
+            subjects = [s for s in subjects if int(s["id"]) in allowed_sids]
+        else:
+            allowed_cids = set(scope["class_ids"] or [])
+            subjects = [s for s in subjects if int(s["class_id"]) in allowed_cids]
+    return {"subjects": subjects}
 
 
 @app.get("/api/classes/{class_id}/subjects")
 async def get_class_subjects(class_id: int, current_user: dict = Depends(get_current_user)):
     check_staff(current_user)
-    return {"subjects": list_subjects(class_id)}
+    scope = _assert_class_scope(current_user, class_id)
+    subjects = list_subjects(class_id)
+    if not scope["all_access"] and scope["role"] == ROLE_TEACHER:
+        allowed_sids = set(scope["subject_ids"] or [])
+        subjects = [s for s in subjects if int(s["id"]) in allowed_sids]
+    return {"subjects": subjects}
 
 
 @app.post("/api/classes/{class_id}/subjects")
 async def add_class_subject(class_id: int, payload: dict, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "subject.manage")
+    _assert_class_scope(current_user, class_id)
     subject_name = (payload.get("subject_name") or "").strip()
     subject_code = (payload.get("subject_code") or "").strip() or None
     teacher_name = (payload.get("teacher_name") or "").strip() or None
@@ -1237,6 +1480,16 @@ async def add_class_subject(class_id: int, payload: dict, current_user: dict = D
 @app.delete("/api/subjects/{subject_id}")
 async def remove_subject(subject_id: int, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "subject.manage")
+    scope = get_user_scope(current_user)
+    if not scope["all_access"]:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT class_id FROM subjects WHERE id = ?", (subject_id,)).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
+        _assert_class_scope(current_user, int(row[0]))
     if not delete_subject(subject_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
     return {"ok": True}
@@ -1250,9 +1503,16 @@ async def get_calendar_events_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
     parsed_start = _parse_iso_date(start_date, "start_date")
     parsed_end = _parse_iso_date(end_date, "end_date")
-    return {"events": list_calendar_events(class_id, parsed_start, parsed_end)}
+    events = list_calendar_events(class_id, parsed_start, parsed_end)
+    scope = get_user_scope(current_user)
+    if not scope["all_access"]:
+        allowed_cids = set(scope["class_ids"] or [])
+        events = [e for e in events if e.get("class_id") is None or int(e["class_id"]) in allowed_cids]
+    return {"events": events}
 
 
 @app.post("/api/calendar/events")
@@ -1260,8 +1520,14 @@ async def add_calendar_event(payload: dict, current_user: dict = Depends(get_cur
     check_permission(current_user, "calendar.manage")
     raw_class_id = payload.get("class_id")
     class_id = int(raw_class_id) if raw_class_id not in (None, "", 0, "0") else None
+    scope = get_user_scope(current_user)
+    if not scope["all_access"]:
+        if class_id is not None:
+            _assert_class_scope(current_user, class_id)
+        elif not scope["department_ids"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Department or class scope required.")
     try:
-        return create_calendar_event(
+        created = create_calendar_event(
             event_date=payload.get("event_date", ""),
             title=payload.get("title", ""),
             event_type=payload.get("event_type", ""),
@@ -1269,6 +1535,17 @@ async def add_calendar_event(payload: dict, current_user: dict = Depends(get_cur
             description=payload.get("description"),
             created_by=current_user.get("username"),
         )
+        if not scope["all_access"] and scope["department_ids"]:
+            conn = get_connection()
+            try:
+                conn.execute(
+                    "UPDATE calendar_events SET department_id = ? WHERE id = ? AND department_id IS NULL",
+                    (int(scope["department_ids"][0]), int(created["id"])),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return created
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except LookupError as e:
@@ -1278,6 +1555,19 @@ async def add_calendar_event(payload: dict, current_user: dict = Depends(get_cur
 @app.delete("/api/calendar/events/{event_id}")
 async def remove_calendar_event(event_id: int, current_user: dict = Depends(get_current_user)):
     check_permission(current_user, "calendar.manage")
+    scope = get_user_scope(current_user)
+    if not scope["all_access"]:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT class_id, department_id FROM calendar_events WHERE id = ?", (event_id,)).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Calendar event not found.")
+        c_ok = row[0] is not None and int(row[0]) in (scope["class_ids"] or [])
+        d_ok = row[1] is not None and int(row[1]) in (scope["department_ids"] or [])
+        if not (c_ok or d_ok):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot delete institutional calendar events outside your department.")
     if not delete_calendar_event(event_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Calendar event not found.")
     return {"ok": True}
@@ -1290,6 +1580,7 @@ async def set_student_joining_date(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "roster.import")
+    _assert_student_scope(current_user, student_id)
     try:
         return update_student_joining_date(student_id, payload.get("joining_date", ""))
     except ValueError as e:
@@ -1308,6 +1599,10 @@ async def get_student_calendar_for_staff(
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
+    _assert_student_scope(current_user, student_id)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     parsed_start = _parse_iso_date(start_date, "start_date")
     parsed_end = _parse_iso_date(end_date, "end_date")
     if parsed_start and parsed_end and parsed_start > parsed_end:
@@ -1423,10 +1718,18 @@ async def withdraw_my_leave(leave_id: int, current_user: dict = Depends(get_curr
 async def get_all_leave_applications(
     status_filter: Optional[str] = Query(None, alias="status"),
     class_id: Optional[int] = None,
+    escalated_only: bool = False,
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
-    return list_staff_leaves(status_filter=status_filter, class_id=class_id)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    return list_staff_leaves(
+        status_filter=status_filter,
+        class_id=class_id,
+        user=current_user,
+        escalated_only=escalated_only,
+    )
 
 
 @app.post("/api/leaves/{leave_id}/review")
@@ -1442,11 +1745,35 @@ async def review_student_leave(
             decision=payload.decision,
             reviewer_username=current_user.get("username") or "teacher",
             reviewer_note=payload.reviewer_note,
+            acting_user=current_user,
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@app.post("/api/leaves/{leave_id}/escalate")
+async def escalate_student_leave(
+    leave_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    check_permission(current_user, "leave.review")
+    try:
+        return escalate_leave_application(
+            leave_id=leave_id,
+            escalation_note=payload.get("escalation_note") or payload.get("note"),
+            acting_user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @app.get("/api/leaves/{leave_id}/attachment")
@@ -1495,6 +1822,7 @@ async def add_student_to_class_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "roster.import")
+    _assert_class_scope(current_user, class_id)
     try:
         return add_single_student_to_class(
             class_id=class_id,
@@ -1516,6 +1844,7 @@ async def remove_student_from_class_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "roster.import")
+    _assert_class_scope(current_user, class_id)
     removed = remove_student_from_class(
         class_id=class_id,
         mssv=mssv,
@@ -1533,6 +1862,8 @@ async def mark_manual_attendance_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "attendance.manual")
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, payload.subject_id)
     try:
         return manual_mark_attendance(
             class_id=class_id,
@@ -1543,6 +1874,8 @@ async def mark_manual_attendance_endpoint(
             actor_username=current_user.get("username") or "teacher",
             reason=payload.reason,
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except LookupError as e:
@@ -1559,6 +1892,8 @@ async def get_daily_class_attendance_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     try:
         return get_class_daily_attendance(
             class_id=class_id,
@@ -1580,6 +1915,8 @@ async def get_cumulative_class_report_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     try:
         return get_class_cumulative_report(
             class_id=class_id,
@@ -1602,6 +1939,8 @@ async def export_cumulative_class_report_csv(
     current_user: dict = Depends(get_current_user),
 ):
     check_permission(current_user, "report.export")
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
     try:
         report = get_class_cumulative_report(
             class_id=class_id,
@@ -1638,6 +1977,7 @@ class CreateUserRequest(BaseModel):
     username: str
     password: str
     role: str = "teacher"
+    department_ids: Optional[List[int]] = None
 
 
 class UserStatusRequest(BaseModel):
@@ -1676,11 +2016,31 @@ async def admin_create_user(
             password=payload.password,
             role=payload.role,
             acting_username=current_user.get("username") or "admin",
+            department_ids=payload.department_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except FileExistsError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
+@app.put("/api/admin/users/{user_id}/departments")
+async def admin_assign_user_departments(
+    user_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    check_permission(current_user, "admin.users")
+    try:
+        return assign_user_departments(
+            user_id=user_id,
+            department_ids=payload.get("department_ids") or [],
+            acting_username=current_user.get("username") or "admin",
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @app.patch("/api/admin/users/{user_id}/status")
@@ -1720,4 +2080,690 @@ async def admin_reset_password(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# 13. FOUR-ROLE INSTITUTION, HOD DEPARTMENT, ASSIGNMENTS & POLICY ENDPOINTS
+# -----------------------------------------------------------------------------
+@app.get("/api/departments")
+async def get_departments(current_user: dict = Depends(get_current_user)):
+    check_staff(current_user)
+    return {"departments": list_departments(current_user)}
+
+
+@app.post("/api/departments")
+async def add_department(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "department.manage")
+    try:
+        return create_department(
+            code=payload.get("code", ""),
+            name=payload.get("name", ""),
+            description=payload.get("description"),
+            acting_username=current_user.get("username") or "admin",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
+@app.delete("/api/departments/{department_id}")
+async def remove_department(department_id: int, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "department.manage")
+    try:
+        if not delete_department(department_id, current_user.get("username") or "admin"):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.get("/api/programs")
+async def get_programs(department_id: Optional[int] = None, current_user: dict = Depends(get_current_user)):
+    check_staff(current_user)
+    if department_id is not None:
+        try:
+            assert_department_access(current_user, department_id)
+        except PermissionError as e:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    return {"programs": list_programs(current_user, department_id=department_id)}
+
+
+@app.post("/api/programs")
+async def add_program(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "program.manage")
+    try:
+        return create_program(
+            department_id=int(payload["department_id"]),
+            code=payload.get("code", ""),
+            name=payload.get("name", ""),
+            duration_years=int(payload.get("duration_years", 4)),
+            acting_username=current_user.get("username") or "admin",
+        )
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="department_id is required.")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
+@app.get("/api/hod/dashboard")
+async def hod_dashboard_endpoint(current_user: dict = Depends(get_current_user)):
+    check_any_permission(current_user, ["hod.dashboard", "admin.overview"])
+    return get_hod_dashboard(current_user)
+
+
+@app.get("/api/teachers")
+async def get_teachers_scoped(current_user: dict = Depends(get_current_user)):
+    check_any_permission(current_user, ["department.teachers", "assignment.manage", "admin.users"])
+    return {"teachers": list_teachers_in_scope(current_user)}
+
+
+@app.post("/api/teachers")
+async def create_department_teacher(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_any_permission(current_user, ["department.teachers", "admin.users"])
+    scope = get_user_scope(current_user)
+    raw_dept = payload.get("department_id")
+    dept_id = int(raw_dept) if raw_dept not in (None, "", 0, "0") else (
+        scope["department_ids"][0] if scope["department_ids"] else None
+    )
+    if dept_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="department_id is required.")
+    try:
+        return create_hod_teacher_account(
+            username=payload.get("username", ""),
+            password=payload.get("password", ""),
+            department_id=dept_id,
+            acting_user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
+@app.get("/api/assignments")
+async def get_assignments(
+    class_id: Optional[int] = None,
+    teacher_user_id: Optional[int] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    check_staff(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    return {
+        "assignments": list_faculty_assignments(
+            current_user,
+            class_id=class_id,
+            teacher_user_id=teacher_user_id,
+        )
+    }
+
+
+@app.post("/api/assignments")
+async def add_assignment(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "assignment.manage")
+    try:
+        return create_faculty_assignment(
+            teacher_user_id=int(payload["teacher_user_id"]),
+            class_id=int(payload["class_id"]),
+            subject_id=int(payload["subject_id"]),
+            academic_year=payload.get("academic_year"),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="teacher_user_id, class_id, and subject_id are required.",
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.delete("/api/assignments/{assignment_id}")
+async def remove_assignment(assignment_id: int, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "assignment.manage")
+    try:
+        if not delete_faculty_assignment(assignment_id, current_user):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@app.get("/api/policies")
+async def get_policies_endpoint(current_user: dict = Depends(get_current_user)):
+    check_staff(current_user)
+    return {"policies": get_all_policies()}
+
+
+@app.put("/api/policies")
+async def update_policies_endpoint(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "policy.manage")
+    try:
+        return {"policies": update_policies(payload, current_user.get("username") or "admin")}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# 14. TIMETABLE, SUBSTITUTIONS, SESSION LOCKING & SECTION TRANSFER
+# -----------------------------------------------------------------------------
+@app.get("/api/timetable")
+async def get_timetable_endpoint(
+    class_id: Optional[int] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    if class_id is not None and current_user.get("role") != ROLE_STUDENT:
+        _assert_class_scope(current_user, class_id)
+    return {"slots": list_timetable_slots(current_user, class_id=class_id)}
+
+
+@app.post("/api/timetable")
+async def create_timetable_slot_endpoint(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "timetable.manage")
+    try:
+        raw_tid = payload.get("teacher_user_id")
+        teacher_user_id = int(raw_tid) if raw_tid not in (None, "", 0, "0") else None
+        return create_timetable_slot(
+            class_id=int(payload["class_id"]),
+            subject_id=int(payload["subject_id"]),
+            day_of_week=int(payload["day_of_week"]),
+            start_time=str(payload["start_time"]),
+            end_time=str(payload["end_time"]),
+            teacher_user_id=teacher_user_id,
+            room=payload.get("room"),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="class_id, subject_id, day_of_week, start_time, and end_time are required.",
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.delete("/api/timetable/{slot_id}")
+async def delete_timetable_slot_endpoint(slot_id: int, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "timetable.manage")
+    try:
+        if not delete_timetable_slot(slot_id, current_user):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Timetable slot not found.")
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@app.get("/api/substitutions")
+async def get_substitutions_endpoint(
+    class_id: Optional[int] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    check_staff(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    return {"substitutions": list_substitutions(current_user, class_id=class_id)}
+
+
+@app.post("/api/substitutions")
+async def create_substitution_endpoint(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "substitution.manage")
+    try:
+        raw_orig = payload.get("original_teacher_id")
+        raw_slot = payload.get("timetable_slot_id")
+        return create_substitution(
+            class_id=int(payload["class_id"]),
+            subject_id=int(payload["subject_id"]),
+            substitute_teacher_id=int(payload["substitute_teacher_id"]),
+            sub_date=str(payload["sub_date"]),
+            original_teacher_id=int(raw_orig) if raw_orig not in (None, "", 0, "0") else None,
+            timetable_slot_id=int(raw_slot) if raw_slot not in (None, "", 0, "0") else None,
+            reason=payload.get("reason"),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="class_id, subject_id, substitute_teacher_id, and sub_date are required.",
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/api/classes/{class_id}/attendance/lock")
+async def lock_attendance_session_endpoint(
+    class_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    check_permission(current_user, "attendance.lock")
+    _assert_class_scope(current_user, class_id)
+    raw_sub = payload.get("subject_id")
+    subject_id = int(raw_sub) if raw_sub not in (None, "", 0, "0") else None
+    try:
+        return set_session_lock(
+            class_id=class_id,
+            session_date=str(payload.get("date") or datetime.now().date().isoformat()),
+            subject_id=subject_id,
+            locked=bool(payload.get("locked", True)),
+            acting_user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/api/students/{student_id}/transfer")
+async def transfer_student_endpoint(
+    student_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    check_permission(current_user, "student.transfer")
+    try:
+        raw_from = payload.get("from_class_id")
+        return transfer_student_section(
+            student_id=student_id,
+            from_class_id=int(raw_from) if raw_from not in (None, "", 0, "0") else None,
+            to_class_id=int(payload["to_class_id"]),
+            remove_from_old=bool(payload.get("remove_from_old", True)),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="to_class_id is required.")
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# 15. ATTENDANCE CORRECTIONS, STUDENT DISPUTES, NOTICES & NOTIFICATIONS
+# -----------------------------------------------------------------------------
+@app.get("/api/corrections")
+async def get_corrections_endpoint(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    current_user: dict = Depends(get_current_user),
+):
+    check_staff(current_user)
+    return {"corrections": list_corrections_and_disputes(current_user, status_filter=status_filter)}
+
+
+@app.post("/api/corrections")
+async def create_correction_endpoint(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "correction.request")
+    try:
+        raw_sub = payload.get("subject_id")
+        return submit_correction_or_dispute(
+            student_id=int(payload["student_id"]),
+            class_id=int(payload["class_id"]),
+            subject_id=int(raw_sub) if raw_sub not in (None, "", 0, "0") else None,
+            target_date=str(payload["date"]),
+            requested_status=str(payload["requested_status"]),
+            reason=str(payload.get("reason") or ""),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="student_id, class_id, date, requested_status, and reason are required.",
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/api/corrections/{correction_id}/review")
+async def review_correction_endpoint(
+    correction_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    check_permission(current_user, "correction.approve")
+    try:
+        return review_correction_or_dispute(
+            correction_id=correction_id,
+            decision=str(payload.get("decision") or ""),
+            review_note=payload.get("review_note"),
+            acting_user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.get("/api/student/me/disputes")
+async def get_my_disputes(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    return {"disputes": list_corrections_and_disputes(current_user)}
+
+
+@app.post("/api/student/me/disputes")
+async def submit_my_dispute(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "dispute.submit")
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    try:
+        raw_sub = payload.get("subject_id")
+        return submit_correction_or_dispute(
+            student_id=int(current_user["student_id"]),
+            class_id=int(payload["class_id"]),
+            subject_id=int(raw_sub) if raw_sub not in (None, "", 0, "0") else None,
+            target_date=str(payload["date"]),
+            requested_status=str(payload.get("requested_status") or "PRESENT"),
+            reason=str(payload.get("reason") or ""),
+            acting_user=current_user,
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="class_id, date, and reason are required.",
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.get("/api/notices")
+async def get_notices_endpoint(current_user: dict = Depends(get_current_user)):
+    return {"notices": list_notices(current_user)}
+
+
+@app.post("/api/notices")
+async def publish_notice_endpoint(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "notice.publish")
+    try:
+        raw_dept = payload.get("department_id")
+        raw_cls = payload.get("class_id")
+        return create_notice(
+            title=str(payload.get("title") or ""),
+            body=str(payload.get("body") or ""),
+            target_role=str(payload.get("target_role") or payload.get("audience") or "ALL"),
+            department_id=int(raw_dept) if raw_dept not in (None, "", 0, "0") else None,
+            class_id=int(raw_cls) if raw_cls not in (None, "", 0, "0") else None,
+            priority=str(payload.get("priority") or "NORMAL"),
+            acting_user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.delete("/api/notices/{notice_id}")
+async def remove_notice_endpoint(notice_id: int, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "notice.publish")
+    try:
+        if not delete_notice(notice_id, current_user):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice not found.")
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@app.get("/api/notifications")
+async def get_my_notifications(limit: int = 30, current_user: dict = Depends(get_current_user)):
+    uid = current_user.get("id")
+    if not uid:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session.")
+    return list_notifications(int(uid), limit=limit)
+
+
+@app.post("/api/notifications/read")
+async def mark_my_notifications_read(payload: Optional[dict] = None, current_user: dict = Depends(get_current_user)):
+    uid = current_user.get("id")
+    if not uid:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session.")
+    nid = payload.get("notification_id") if payload else None
+    mark_notifications_read(int(uid), int(nid) if nid is not None else None)
+    return {"ok": True}
+
+
+# -----------------------------------------------------------------------------
+# 16. FAST ROLL NO. SEARCH, TIME WINDOW STATUS & STUDENT SELF FACE ENROLLMENT
+# -----------------------------------------------------------------------------
+@app.get("/api/students/search")
+async def search_students_fast(
+    q: str = "",
+    class_id: Optional[int] = None,
+    limit: int = 30,
+    current_user: dict = Depends(get_current_user),
+):
+    check_staff(current_user)
+    if class_id is not None:
+        _assert_class_scope(current_user, class_id)
+    scope = get_user_scope(current_user)
+    term = (q or "").strip().lower()
+    conn = get_connection()
+    try:
+        clauses = ["1=1"]
+        params: list = []
+        if class_id is not None:
+            clauses.append("cs.class_id = ?")
+            params.append(int(class_id))
+        elif not scope["all_access"]:
+            cids = scope["class_ids"] or []
+            if not cids:
+                return {"students": []}
+            ph = ",".join("?" for _ in cids)
+            clauses.append(f"cs.class_id IN ({ph})")
+            params.extend(cids)
+        if term:
+            like = f"%{term}%"
+            clauses.append("(LOWER(s.mssv) LIKE ? OR LOWER(s.full_name) LIKE ?)")
+            params.extend([like, like])
+
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT s.id, s.mssv, s.full_name, s.db_key, s.joining_date, c.id, c.class_name
+            FROM students s
+            JOIN class_students cs ON cs.student_id = s.id
+            JOIN classes c ON c.id = cs.class_id
+            WHERE {where_sql}
+            ORDER BY s.mssv ASC, c.class_name ASC
+            LIMIT ?
+            """,
+            [*params, max(1, min(int(limit), 100))],
+        ).fetchall()
+        return {
+            "students": [
+                {
+                    "id": int(r[0]),
+                    "mssv": r[1],
+                    "full_name": r[2],
+                    "db_key": r[3],
+                    "joining_date": r[4],
+                    "class_id": int(r[5]),
+                    "class_name": r[6],
+                }
+                for r in rows
+            ]
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/classes/{class_id}/attendance/window-status")
+async def get_attendance_window_status(
+    class_id: int,
+    subject_id: Optional[int] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    check_staff(current_user)
+    _assert_class_scope(current_user, class_id)
+    _assert_subject_scope(current_user, subject_id)
+    return check_attendance_window(class_id=class_id, subject_id=subject_id)
+
+
+def _resolve_student_person_key(student_id: int) -> tuple[str, bool]:
+    import re
+
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT mssv, full_name, db_key FROM students WHERE id = ?",
+            (int(student_id),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
+        mssv, full_name, db_key = row[0], row[1], row[2]
+        if db_key and str(db_key).strip():
+            return str(db_key).strip(), True
+        safe_name = re.sub(r"[^A-Za-z0-9]+", "_", f"{mssv}_{full_name}").strip("_")
+        return safe_name or f"student_{student_id}", False
+    finally:
+        conn.close()
+
+
+@app.get("/api/student/me/face-enroll/status")
+async def student_face_enroll_status(current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "face.self_enroll")
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    person_key, already_linked = _resolve_student_person_key(int(current_user["student_id"]))
+    return {
+        "allowed": get_policy_bool("allow_student_self_enroll", True),
+        "person_key": person_key,
+        "face_enrolled": already_linked,
+        "image_count": get_existing_count(person_key),
+    }
+
+
+@app.post("/api/student/me/face-enroll/frame")
+async def student_face_enroll_frame(payload: dict, current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "face.self_enroll")
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    if not get_policy_bool("allow_student_self_enroll", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student self face enrollment is currently disabled by institutional policy.",
+        )
+
+    person_key, _ = _resolve_student_person_key(int(current_user["student_id"]))
+    save_if_valid = bool(payload.get("save_if_valid", True))
+    try:
+        frame = _decode_base64_image(payload.get("image_base64", ""))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid camera frame: {str(e)}",
+        )
+
+    import cv2
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    faces = _get_haar_cascade().detectMultiScale(gray, 1.1, 4, minSize=(30, 30))
+    quality = assess_capture_frame(frame, faces)
+    saved = False
+    if quality.ok and save_if_valid:
+        next_idx = _next_capture_index(person_key)
+        save_captured_frame(person_key, frame, next_idx)
+        saved = True
+
+    frame_h, frame_w = frame.shape[:2]
+    bbox = [int(v) for v in faces[0]] if len(faces) == 1 else None
+    return {
+        "ok": quality.ok,
+        "saved": saved,
+        "reason": quality.reason,
+        "message": quality.message,
+        "person_key": person_key,
+        "image_count": get_existing_count(person_key),
+        "bbox": bbox,
+        "frame_width": int(frame_w),
+        "frame_height": int(frame_h),
+    }
+
+
+@app.post("/api/student/me/face-enroll/finalize")
+async def student_face_enroll_finalize(current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "face.self_enroll")
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    if not get_policy_bool("allow_student_self_enroll", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student self face enrollment is currently disabled by institutional policy.",
+        )
+
+    sid = int(current_user["student_id"])
+    person_key, _ = _resolve_student_person_key(sid)
+    img_count = get_existing_count(person_key)
+    if img_count < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only {img_count} valid photos captured. Please capture at least 8 photos first.",
+        )
+
+    res = await asyncio.to_thread(finalize_face_registration, person_key, 0)
+    if not res.ok and res.stage == "duplicate_face":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=res.message)
+
+    if res.ok:
+        conn = get_connection()
+        try:
+            conn.execute("UPDATE students SET db_key = ? WHERE id = ?", (person_key, sid))
+            conn.commit()
+        finally:
+            conn.close()
+        from src.recognize import reload_db, reset_trackers
+        reload_db()
+        reset_trackers()
+        write_audit_log(
+            "student.self_face_enrolled",
+            entity_type="student",
+            entity_id=str(sid),
+            details=f"mssv={current_user.get('mssv')};db_key={person_key};valid_images={res.valid_images}",
+        )
+
+    return {
+        "ok": res.ok,
+        "stage": res.stage,
+        "message": res.message,
+        "valid_images": res.valid_images,
+        "person_key": person_key,
+    }
+
+
+@app.post("/api/student/me/face-enroll/cancel")
+async def student_face_enroll_cancel(current_user: dict = Depends(get_current_user)):
+    check_permission(current_user, "face.self_enroll")
+    if current_user.get("role") != ROLE_STUDENT or not current_user.get("student_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students only.")
+    person_key, already_linked = _resolve_student_person_key(int(current_user["student_id"]))
+    if not already_linked:
+        clear_person_data(person_key)
+    return {"ok": True}
 

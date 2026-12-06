@@ -77,6 +77,19 @@ def isolated_env(tmp_path, monkeypatch):
     )
     cloud_id = cur.lastrowid
 
+    # Assign seeded 'teacher' account explicitly to CSE subjects (DSA & DBMS)
+    t_row = cur.execute("SELECT id FROM users WHERE username = 'teacher'").fetchone()
+    if t_row:
+        t_uid = int(t_row[0])
+        for sid_assign in (dsa_id, dbms_id):
+            cur.execute(
+                """
+                INSERT INTO faculty_assignments (teacher_user_id, class_id, subject_id, academic_year, is_active, assigned_by, created_at)
+                VALUES (?, ?, ?, '2026-27', 1, 'admin', ?)
+                """,
+                (t_uid, cse_id, sid_assign, now_iso),
+            )
+
     # Held sessions in Data Structures:
     # - 1 session BEFORE joining_date (must NOT count against Kuldeep!)
     # - d_present (PRESENT), d_late (LATE), d_holiday (HOLIDAY -> excused!), d_absent (ABSENT)
@@ -182,7 +195,7 @@ def test_student_auto_provision_and_login(isolated_env):
     assert data["user"]["mssv"] == "12311087"
     assert data["user"]["full_name"] == "Kuldeep Singh"
     assert data["user"]["student_id"] == isolated_env["kuldeep_id"]
-    assert set(data["permissions"]) == {"student.self_view", "leave.apply"}
+    assert set(data["permissions"]) == {"student.self_view", "leave.apply", "dispute.submit", "face.self_enroll"}
 
 
 def test_subjects_joining_date_holidays_and_calendar(isolated_env):
@@ -261,31 +274,44 @@ def test_subjects_joining_date_holidays_and_calendar(isolated_env):
     assert client.get("/api/student/me/attendance?start_date=2026-12-10&end_date=2026-12-01", headers=headers).status_code == 400
 
 
-def test_teacher_manages_subjects_holidays_and_joining_date(isolated_env):
+def test_admin_manages_subjects_holidays_and_teacher_joining_date(isolated_env):
     client = isolated_env["client"]
     teacher_auth = _login_teacher(client)
     t_headers = {"Authorization": f"Bearer {teacher_auth['token']}"}
+    admin_auth = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).json()
+    a_headers = {"Authorization": f"Bearer {admin_auth['token']}"}
 
-    # Teacher creates a new subject in CSE
-    create_sub = client.post(
+    # Teacher cannot independently create institutional subjects or calendar holidays (403)
+    assert client.post(
         f"/api/classes/{isolated_env['cse_id']}/subjects",
         json={"subject_name": "Operating Systems", "subject_code": "CS301", "teacher_name": "Prof. Mehta"},
         headers=t_headers,
+    ).status_code == 403
+    assert client.post(
+        "/api/calendar/events",
+        json={"event_date": isolated_env["dates"]["today"], "title": "Study Holiday", "event_type": "HOLIDAY", "class_id": isolated_env["cse_id"]},
+        headers=t_headers,
+    ).status_code == 403
+
+    # Admin creates a new subject in CSE and a holiday
+    create_sub = client.post(
+        f"/api/classes/{isolated_env['cse_id']}/subjects",
+        json={"subject_name": "Operating Systems", "subject_code": "CS301", "teacher_name": "Prof. Mehta"},
+        headers=a_headers,
     )
     assert create_sub.status_code == 200, create_sub.text
     os_id = create_sub.json()["id"]
 
-    # Teacher creates a holiday & fetches events
     holiday_date = isolated_env["dates"]["today"]
     create_ev = client.post(
         "/api/calendar/events",
         json={"event_date": holiday_date, "title": "Study Holiday", "event_type": "HOLIDAY", "class_id": isolated_env["cse_id"]},
-        headers=t_headers,
+        headers=a_headers,
     )
     assert create_ev.status_code == 200, create_ev.text
     ev_id = create_ev.json()["id"]
 
-    # Teacher updates student joining_date
+    # Teacher updates assigned student joining_date and views calendar
     new_join = (date.today() - timedelta(days=3)).isoformat()
     patch_join = client.patch(
         f"/api/students/{isolated_env['kuldeep_id']}/joining-date",
@@ -304,9 +330,9 @@ def test_teacher_manages_subjects_holidays_and_joining_date(isolated_env):
     assert cal_resp.json()["student"]["joining_date"] == new_join
     assert len(cal_resp.json()["calendar"]["days"]) == 4  # new_join through today inclusive
 
-    # Clean up event and subject
-    assert client.delete(f"/api/calendar/events/{ev_id}", headers=t_headers).status_code == 200
-    assert client.delete(f"/api/subjects/{os_id}", headers=t_headers).status_code == 200
+    # Clean up event and subject via Admin
+    assert client.delete(f"/api/calendar/events/{ev_id}", headers=a_headers).status_code == 200
+    assert client.delete(f"/api/subjects/{os_id}", headers=a_headers).status_code == 200
 
 
 def test_student_cannot_access_staff_endpoints(isolated_env):

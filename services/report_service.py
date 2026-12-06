@@ -10,6 +10,8 @@ from app.database import (
     DB_PATH,
 )
 from app.backup import backup_sqlite_db
+from services.academics_service import is_session_locked
+from services.scope_service import get_policy_int
 
 
 def _norm_iso(val: Optional[str], field_name: str, default_today: bool = False) -> Optional[str]:
@@ -118,12 +120,23 @@ def manual_mark_attendance(
     subject_id: Optional[int] = None,
     actor_username: str = "teacher",
     reason: Optional[str] = None,
+    bypass_lock: bool = False,
 ) -> dict:
     clean_status = (status_val or "").strip().upper()
     if clean_status not in {"PRESENT", "LATE", "ABSENT"}:
         raise ValueError("Status must be PRESENT, LATE, or ABSENT.")
 
     d_iso = _norm_iso(target_date, "date", default_today=True)
+    if not bypass_lock and is_session_locked(class_id, d_iso, subject_id):
+        raise PermissionError(
+            "This attendance session is locked. Submit an Attendance Correction Request for HOD/Admin approval."
+        )
+    if not bypass_lock and d_iso == datetime.now().date().isoformat():
+        from services.scope_service import check_attendance_window
+
+        win = check_attendance_window(class_id=class_id, subject_id=subject_id)
+        if not win["open"]:
+            raise PermissionError(win["message"])
     clean_mssv = (mssv or "").strip()
 
     conn = get_connection()
@@ -191,7 +204,32 @@ def manual_mark_attendance(
             if existing:
                 cur.execute("DELETE FROM attendance WHERE id = ?", (int(existing[0]),))
         else:
+            from services.scope_service import get_policy_int
+
+            conflict_mins = get_policy_int("duplicate_conflict_minutes", 60)
             stamp = f"{d_iso}T{datetime.now().strftime('%H:%M:%S')}"
+            if conflict_mins > 0 and not bypass_lock and d_iso == datetime.now().date().isoformat():
+                now_dt = datetime.now()
+                other_rows = cur.execute(
+                    """
+                    SELECT a.class_id, COALESCE(cl.class_name, ''), a.timestamp, a.status
+                    FROM attendance a
+                    LEFT JOIN classes cl ON cl.id = a.class_id
+                    WHERE (a.student_id = ? OR a.student_db_key = ? OR a.student_db_key = ?)
+                      AND a.class_id != ? AND a.date = ? AND a.status IN ('PRESENT', 'LATE')
+                    """,
+                    (sid, effective_key, actual_mssv, class_id, d_iso),
+                ).fetchall()
+                for other_cid, other_cname, other_ts, _ in other_rows:
+                    try:
+                        diff_mins = abs((now_dt - datetime.fromisoformat(str(other_ts))).total_seconds()) / 60.0
+                    except Exception:
+                        diff_mins = 0.0
+                    if diff_mins <= conflict_mins:
+                        raise PermissionError(
+                            f"Direct rejection: {full_name} ({actual_mssv}) was already marked in "
+                            f"{other_cname or f'class #{other_cid}'} {int(diff_mins)}m ago. Cannot be present at two places simultaneously."
+                        )
             if existing:
                 cur.execute(
                     """
@@ -493,8 +531,9 @@ def get_class_cumulative_report(
                         absent += 1
 
             attended = present + late
+            threshold = get_policy_int("attendance_threshold_pct", 75)
             pct = round((attended / counted) * 100, 1) if counted > 0 else 0.0
-            is_defaulter = counted > 0 and pct < 75.0
+            is_defaulter = counted > 0 and pct < float(threshold)
             report_rows.append({
                 "student_id": sid_int,
                 "mssv": mssv,

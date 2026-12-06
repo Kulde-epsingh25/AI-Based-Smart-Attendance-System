@@ -24,7 +24,9 @@ interface SubjectItem {
 }
 
 export const Classes: React.FC = () => {
-  const { selectedClassId, setSelectedClassId, classes, fetchClasses, fetchWithAuth, user } = useApp();
+  const { user, classes, fetchClasses, fetchWithAuth, selectedClassId, setSelectedClassId } = useApp();
+  const isHodOrAdmin = user?.role === 'admin' || user?.role === 'hod';
+  const [transferTarget, setTransferTarget] = useState<{ student: Student; toClassId: number | '' } | null>(null);
   const navigate = useNavigate();
   const [students, setStudents] = useState<Student[]>([]);
   const [newClassName, setNewClassName] = useState('');
@@ -58,6 +60,7 @@ export const Classes: React.FC = () => {
   const [singleMssv, setSingleMssv] = useState('');
   const [singleFullName, setSingleFullName] = useState('');
   const [singleJoiningDate, setSingleJoiningDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rosterSearch, setRosterSearch] = useState('');
 
   const fetchRoster = useCallback(async () => {
     if (!selectedClassId) {
@@ -392,8 +395,30 @@ export const Classes: React.FC = () => {
     }
   };
 
-  const isTeacherOrAdmin = user?.role === 'admin' || user?.role === 'teacher';
+  const isTeacherOrAdmin = user?.role === 'admin' || user?.role === 'hod' || user?.role === 'teacher';
   const isAdmin = user?.role === 'admin';
+
+  const handleTransferStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferTarget || !transferTarget.toClassId || !selectedClassId) return;
+    setError(null);
+    setSuccess(null);
+    try {
+      await fetchWithAuth(`/api/students/${transferTarget.student.id}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({
+          from_class_id: selectedClassId,
+          to_class_id: Number(transferTarget.toClassId),
+          remove_from_old: true,
+        }),
+      });
+      setSuccess(`Transferred ${transferTarget.student.full_name} to target class.`);
+      setTransferTarget(null);
+      await fetchRoster();
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to transfer student.'));
+    }
+  };
 
   return (
     <div>
@@ -602,6 +627,24 @@ export const Classes: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Fast Student Roll No. / Name Search */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="Fast search student by Roll No. or Name..."
+                      value={rosterSearch}
+                      onChange={(e) => setRosterSearch(e.target.value)}
+                      style={{ maxWidth: '340px', height: '36px', fontSize: '0.85rem' }}
+                    />
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                      Showing {students.filter((s) => {
+                        const q = rosterSearch.trim().toLowerCase();
+                        return !q || s.mssv.toLowerCase().includes(q) || s.full_name.toLowerCase().includes(q);
+                      }).length} of {students.length} students
+                    </span>
+                  </div>
+
                   {/* Roster Table */}
                   <div className="table-container">
                     <table className="zuzo-table">
@@ -615,7 +658,12 @@ export const Classes: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {students.map((student) => (
+                        {students
+                          .filter((s) => {
+                            const q = rosterSearch.trim().toLowerCase();
+                            return !q || s.mssv.toLowerCase().includes(q) || s.full_name.toLowerCase().includes(q);
+                          })
+                          .map((student) => (
                           <tr key={student.id ?? student.mssv}>
                             <td className="mono">{student.mssv}</td>
                             <td style={{ fontWeight: 600 }}>{student.full_name}</td>
@@ -665,6 +713,17 @@ export const Classes: React.FC = () => {
                                 >
                                   <CalendarIcon size={13} /> Calendar
                                 </button>
+                                {isHodOrAdmin && classes.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    style={{ height: '30px', fontSize: '0.75rem', padding: '0 0.55rem' }}
+                                    onClick={() => setTransferTarget({ student, toClassId: '' })}
+                                    title="Transfer / Promote student to another section"
+                                  >
+                                    Transfer
+                                  </button>
+                                )}
                                 {isTeacherOrAdmin && (
                                   <button
                                     type="button"
@@ -701,9 +760,11 @@ export const Classes: React.FC = () => {
               {activeTab === 'subjects' && (
                 <div>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-                    Define the academic subjects taught in this class. Live attendance and student reports are tracked per subject.
+                    {isHodOrAdmin
+                      ? 'Define the academic subjects taught in this class. Live attendance and student reports are tracked per subject.'
+                      : 'Subjects assigned for this class (created and managed by HOD / Admin).'}
                   </p>
-                  {isTeacherOrAdmin && (
+                  {isHodOrAdmin && (
                     <form onSubmit={handleCreateSubject} className="zuzo-card" style={{ backgroundColor: 'var(--surface-raised)', padding: '1rem', marginBottom: '1.25rem' }}>
                       <div className="grid-3" style={{ gap: '0.75rem', alignItems: 'end' }}>
                         <div className="form-group" style={{ marginBottom: 0 }}>
@@ -763,7 +824,7 @@ export const Classes: React.FC = () => {
                             <td className="mono">{sub.subject_code || '--'}</td>
                             <td>{sub.teacher_name || sub.created_by || '--'}</td>
                             <td style={{ textAlign: 'right' }}>
-                              {isTeacherOrAdmin && (
+                              {isHodOrAdmin && (
                                 <button
                                   type="button"
                                   className="btn btn-danger"
@@ -792,9 +853,11 @@ export const Classes: React.FC = () => {
               {activeTab === 'holidays' && (
                 <div>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-                    Mark institutional holidays or special events. Holidays automatically appear on every student calendar and prevent missed sessions from counting as absences.
+                    {isHodOrAdmin
+                      ? 'Mark departmental/institutional holidays or special events. Holidays automatically appear on every student calendar and prevent missed sessions from counting as absences.'
+                      : 'Scheduled holidays and events for this class (managed by HOD / Admin).'}
                   </p>
-                  {isTeacherOrAdmin && (
+                  {isHodOrAdmin && (
                     <form onSubmit={handleCreateCalendarEvent} className="zuzo-card" style={{ backgroundColor: 'var(--surface-raised)', padding: '1rem', marginBottom: '1.25rem' }}>
                       <div className="grid-2" style={{ gap: '0.75rem' }}>
                         <div className="form-group" style={{ marginBottom: 0 }}>
@@ -954,6 +1017,35 @@ export const Classes: React.FC = () => {
               joiningDate={calendarStudentData.student.joining_date}
               today={calendarStudentData.today}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Student Section Modal */}
+      {transferTarget && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div className="zuzo-card" style={{ width: '430px', backgroundColor: '#ffffff', boxShadow: '0 8px 30px rgba(0,0,0,0.15)' }}>
+            <h3 className="zuzo-card-title">Transfer / Promote Student</h3>
+            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+              Move <strong>{transferTarget.student.full_name}</strong> ({transferTarget.student.mssv}) to another departmental class/section.
+            </p>
+            <form onSubmit={handleTransferStudent} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <select
+                className="form-input"
+                value={transferTarget.toClassId}
+                onChange={(e) => setTransferTarget((prev) => prev ? { ...prev, toClassId: e.target.value ? Number(e.target.value) : '' } : null)}
+                required
+              >
+                <option value="">-- Select Target Class --</option>
+                {classes.filter((c) => c.id !== selectedClassId).map((c) => (
+                  <option key={c.id} value={c.id}>{c.class_name}</option>
+                ))}
+              </select>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn" onClick={() => setTransferTarget(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Confirm Transfer</button>
+              </div>
+            </form>
           </div>
         </div>
       )}

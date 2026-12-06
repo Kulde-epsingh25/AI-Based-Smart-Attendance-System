@@ -218,6 +218,156 @@ def init_db():
         )
     ''')
 
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS departments (
+            id INTEGER PRIMARY KEY,
+            code TEXT UNIQUE NOT NULL,
+            name TEXT UNIQUE NOT NULL,
+            description TEXT,
+            created_at TEXT NOT NULL
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS programs (
+            id INTEGER PRIMARY KEY,
+            department_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            name TEXT NOT NULL,
+            duration_years INTEGER DEFAULT 4,
+            created_at TEXT NOT NULL,
+            UNIQUE(department_id, code),
+            FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS user_departments (
+            user_id INTEGER NOT NULL,
+            department_id INTEGER NOT NULL,
+            is_primary INTEGER DEFAULT 0,
+            assigned_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, department_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS faculty_assignments (
+            id INTEGER PRIMARY KEY,
+            teacher_user_id INTEGER NOT NULL,
+            class_id INTEGER NOT NULL,
+            subject_id INTEGER NOT NULL,
+            department_id INTEGER,
+            academic_year TEXT,
+            is_active INTEGER DEFAULT 1,
+            assigned_by TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(teacher_user_id, class_id, subject_id),
+            FOREIGN KEY (teacher_user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+            FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS timetable_slots (
+            id INTEGER PRIMARY KEY,
+            class_id INTEGER NOT NULL,
+            subject_id INTEGER NOT NULL,
+            teacher_user_id INTEGER,
+            department_id INTEGER,
+            day_of_week INTEGER NOT NULL,
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL,
+            room TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+            FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS faculty_substitutions (
+            id INTEGER PRIMARY KEY,
+            timetable_slot_id INTEGER,
+            class_id INTEGER NOT NULL,
+            subject_id INTEGER NOT NULL,
+            original_teacher_id INTEGER,
+            substitute_teacher_id INTEGER NOT NULL,
+            sub_date TEXT NOT NULL,
+            reason TEXT,
+            status TEXT DEFAULT 'ACTIVE',
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+            FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS attendance_corrections (
+            id INTEGER PRIMARY KEY,
+            student_id INTEGER NOT NULL,
+            class_id INTEGER NOT NULL,
+            subject_id INTEGER,
+            department_id INTEGER,
+            target_date TEXT NOT NULL,
+            requested_status TEXT NOT NULL,
+            current_status TEXT,
+            reason TEXT NOT NULL,
+            request_type TEXT NOT NULL DEFAULT 'CORRECTION',
+            requested_by_user_id INTEGER NOT NULL,
+            requested_by_role TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            reviewed_by TEXT,
+            review_note TEXT,
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS notices (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            target_role TEXT DEFAULT 'ALL',
+            department_id INTEGER DEFAULT NULL,
+            class_id INTEGER DEFAULT NULL,
+            priority TEXT DEFAULT 'NORMAL',
+            created_by TEXT,
+            created_at TEXT NOT NULL
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            category TEXT DEFAULT 'INFO',
+            link_path TEXT,
+            is_read INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS system_policies (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_by TEXT,
+            updated_at TEXT NOT NULL
+        )
+    ''')
+
     # Rebuild legacy attendance table if it enforces class+date uniqueness without subject_id
     att_sql_row = c.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='attendance'"
@@ -364,11 +514,27 @@ def init_db():
         """,
         (today_iso,),
     )
+    _ensure_column(c, "classes", "department_id", "INTEGER")
+    _ensure_column(c, "classes", "program_id", "INTEGER")
+    _ensure_column(c, "classes", "academic_year", "TEXT")
+    _ensure_column(c, "classes", "semester", "INTEGER")
+    _ensure_column(c, "classes", "section", "TEXT")
+    _ensure_column(c, "subjects", "department_id", "INTEGER")
+    _ensure_column(c, "subjects", "semester", "INTEGER")
+    _ensure_column(c, "subjects", "teacher_user_id", "INTEGER")
+    _ensure_column(c, "calendar_events", "department_id", "INTEGER")
+    _ensure_column(c, "attendance_sessions", "is_locked", "INTEGER DEFAULT 0")
+    _ensure_column(c, "attendance_sessions", "locked_by", "TEXT")
+    _ensure_column(c, "attendance_sessions", "locked_at", "TEXT")
+    _ensure_column(c, "attendance_sessions", "teacher_user_id", "INTEGER")
+    _ensure_column(c, "leave_applications", "escalated_to_admin", "INTEGER DEFAULT 0")
+    _ensure_column(c, "leave_applications", "escalation_note", "TEXT")
     _ensure_column(c, "audit_logs", "actor_user_id", "INTEGER")
     _ensure_column(c, "audit_logs", "actor_username", "TEXT")
     _ensure_column(c, "audit_logs", "target", "TEXT")
     _ensure_column(c, "audit_logs", "timestamp", "TEXT")
     _ensure_column(c, "audit_logs", "status", "TEXT DEFAULT 'SUCCESS'")
+    _ensure_column(c, "audit_logs", "department_id", "INTEGER")
     _ensure_column(c, "recognition_events", "liveness_score", "REAL")
     _ensure_column(c, "recognition_events", "liveness_label", "TEXT")
     _ensure_column(c, "recognition_events", "attack_type", "TEXT")
@@ -381,6 +547,50 @@ def init_db():
     _ensure_column(c, "recognition_events", "attendance_logged", "INTEGER DEFAULT 0")
 
     _seed_default_users(conn)
+
+    # Seed default institutional policies if absent
+    now_pol = datetime.now().isoformat()
+    for p_key, p_val in [
+        ("attendance_threshold_pct", "75"),
+        ("correction_window_days", "7"),
+        ("session_auto_lock_days", "30"),
+        ("allow_hod_create_teacher", "true"),
+        ("allow_hod_create_class", "true"),
+        ("enforce_attendance_window", "false"),
+        ("attendance_window_start", "08:00"),
+        ("attendance_window_end", "18:00"),
+        ("duplicate_conflict_minutes", "60"),
+        ("allow_student_self_enroll", "true"),
+    ]:
+        c.execute(
+            "INSERT OR IGNORE INTO system_policies (key, value, updated_by, updated_at) VALUES (?, ?, 'system', ?)",
+            (p_key, p_val, now_pol),
+        )
+
+    # Auto-create matching departments only for existing unlinked CSE/IT classes in upgraded DBs
+    existing_cls = c.execute(
+        "SELECT id, class_name FROM classes WHERE department_id IS NULL"
+    ).fetchall()
+    for cid, cname in existing_cls:
+        upper = str(cname or "").strip().upper()
+        if upper in {"CSE", "IT"}:
+            dept_name = "Computer Science & Engineering" if upper == "CSE" else "Information Technology"
+            c.execute(
+                "INSERT OR IGNORE INTO departments (code, name, description, created_at) VALUES (?, ?, ?, ?)",
+                (upper, dept_name, f"Department of {dept_name}", now_pol),
+            )
+            dept_row = c.execute("SELECT id FROM departments WHERE code = ?", (upper,)).fetchone()
+            if dept_row:
+                did = int(dept_row[0])
+                c.execute("UPDATE classes SET department_id = ? WHERE id = ?", (did, cid))
+                c.execute(
+                    "UPDATE subjects SET department_id = COALESCE(department_id, ?) WHERE class_id = ?",
+                    (did, cid),
+                )
+                c.execute(
+                    "INSERT OR IGNORE INTO programs (department_id, code, name, duration_years, created_at) VALUES (?, 'BTECH', 'B.Tech', 4, ?)",
+                    (did, now_pol),
+                )
 
     conn.commit()
     _sync_face_identities(conn)
@@ -931,6 +1141,47 @@ def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minut
     if c.fetchone() is not None:
         conn.close()
         return False, None  # Already attended
+
+    # Direct rejection if the same student was recently marked PRESENT/LATE at another class/location
+    conflict_row = c.execute(
+        "SELECT value FROM system_policies WHERE key = 'duplicate_conflict_minutes'"
+    ).fetchone()
+    try:
+        conflict_mins = int(conflict_row[0]) if conflict_row else 60
+    except (TypeError, ValueError):
+        conflict_mins = 60
+    if conflict_mins > 0:
+        other_rows = c.execute(
+            """
+            SELECT a.class_id, COALESCE(cl.class_name, ''), a.timestamp, a.status
+            FROM attendance a
+            LEFT JOIN classes cl ON cl.id = a.class_id
+            WHERE (a.student_db_key = ? OR (? IS NOT NULL AND a.student_id = ?))
+              AND a.class_id != ?
+              AND a.date = ?
+              AND a.status IN ('PRESENT', 'LATE')
+            ORDER BY a.timestamp DESC
+            """,
+            (db_key, student_id, student_id, class_id, today),
+        ).fetchall()
+        for other_cid, other_cname, other_ts, other_st in other_rows:
+            try:
+                other_dt = datetime.fromisoformat(str(other_ts))
+                diff_mins = abs((now - other_dt).total_seconds()) / 60.0
+            except Exception:
+                diff_mins = 0.0
+            if diff_mins <= conflict_mins:
+                conn.close()
+                write_audit_log(
+                    "attendance.duplicate_location_rejected",
+                    entity_type="attendance",
+                    entity_id=db_key,
+                    details=(
+                        f"rejected_class_id={class_id};existing_class_id={other_cid}({other_cname});"
+                        f"existing_status={other_st};diff_mins={diff_mins:.1f}"
+                    ),
+                )
+                return False, "REJECT_DUPLICATE_LOCATION"
 
     # Determine status based on deadline
     deadline = time(hour=deadline_hour, minute=deadline_minute).isoformat()

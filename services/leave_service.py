@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
-from app.auth import ROLE_ADMIN, ROLE_TEACHER
+from app.auth import ROLE_ADMIN, ROLE_HOD, ROLE_TEACHER
 from app.database import get_connection, write_audit_log
+from services.scope_service import create_notification, get_user_scope
 
 LEAVE_ATTACHMENT_DIR = Path("data/leave_attachments")
 ALLOWED_ATTACHMENT_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".txt"}
@@ -59,6 +60,8 @@ def _row_to_leave_dict(r) -> dict:
         "reviewer_note": r[18],
         "reviewed_at": r[19],
         "created_at": r[20],
+        "escalated_to_admin": bool(r[21]) if len(r) > 21 and r[21] is not None else False,
+        "escalation_note": r[22] if len(r) > 22 else None,
     }
 
 
@@ -70,7 +73,8 @@ _LEAVE_SELECT_SQL = """
         la.leave_type, la.title, la.reason,
         la.start_date, la.end_date,
         la.attachment_path, la.attachment_name, la.attachment_mime,
-        la.status, la.reviewer_username, la.reviewer_note, la.reviewed_at, la.created_at
+        la.status, la.reviewer_username, la.reviewer_note, la.reviewed_at, la.created_at,
+        la.escalated_to_admin, la.escalation_note
     FROM leave_applications la
     JOIN students s ON s.id = la.student_id
     LEFT JOIN classes c ON c.id = la.class_id
@@ -226,30 +230,55 @@ def list_student_leaves(student_id: int) -> list[dict]:
 def list_staff_leaves(
     status_filter: Optional[str] = None,
     class_id: Optional[int] = None,
+    user: Optional[dict] = None,
+    escalated_only: bool = False,
 ) -> dict:
+    scope = get_user_scope(user) if user else {"all_access": True, "class_ids": None}
     conn = get_connection()
     try:
         clauses = []
         params: list = []
-        if status_filter and status_filter.strip().upper() in {"PENDING", "APPROVED", "REJECTED"}:
-            clauses.append("la.status = ?")
-            params.append(status_filter.strip().upper())
+        scope_clauses = []
+        scope_params: list = []
+
+        if not scope["all_access"]:
+            cids = scope.get("class_ids") or []
+            if not cids:
+                return {"leaves": [], "counts": {"PENDING": 0, "APPROVED": 0, "REJECTED": 0, "TOTAL": 0}}
+            ph = ",".join("?" * len(cids))
+            scope_clauses.append(f"la.class_id IN ({ph})")
+            scope_params.extend(cids)
+
         if class_id is not None:
+            if not scope["all_access"] and int(class_id) not in (scope.get("class_ids") or []):
+                raise PermissionError("Cannot view leave applications outside your scope.")
             clauses.append("la.class_id = ?")
             params.append(class_id)
 
-        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        if status_filter and status_filter.strip().upper() in {"PENDING", "APPROVED", "REJECTED"}:
+            clauses.append("la.status = ?")
+            params.append(status_filter.strip().upper())
+
+        if escalated_only:
+            clauses.append("la.escalated_to_admin = 1")
+
+        all_clauses = scope_clauses + clauses
+        all_params = scope_params + params
+        where_sql = ("WHERE " + " AND ".join(all_clauses)) if all_clauses else ""
         rows = conn.execute(
             f"{_LEAVE_SELECT_SQL} {where_sql} ORDER BY CASE WHEN la.status='PENDING' THEN 0 ELSE 1 END, la.created_at DESC, la.id DESC",
-            params,
+            all_params,
         ).fetchall()
 
-        # Also return summary counts across all requests (optionally scoped by class_id)
-        cnt_where = "WHERE class_id = ?" if class_id is not None else ""
-        cnt_params = [class_id] if class_id is not None else []
+        cnt_clauses = list(scope_clauses)
+        cnt_params = list(scope_params)
+        if class_id is not None:
+            cnt_clauses.append("la.class_id = ?")
+            cnt_params.append(class_id)
+        cnt_where = ("WHERE " + " AND ".join(cnt_clauses)) if cnt_clauses else ""
         counts = {"PENDING": 0, "APPROVED": 0, "REJECTED": 0, "TOTAL": 0}
         for st, cnt in conn.execute(
-            f"SELECT status, COUNT(*) FROM leave_applications {cnt_where} GROUP BY status",
+            f"SELECT la.status, COUNT(*) FROM leave_applications la {cnt_where} GROUP BY la.status",
             cnt_params,
         ).fetchall():
             key = (st or "PENDING").upper()
@@ -270,6 +299,7 @@ def review_leave_application(
     decision: str,
     reviewer_username: str,
     reviewer_note: Optional[str] = None,
+    acting_user: Optional[dict] = None,
 ) -> dict:
     norm_decision = (decision or "").strip().upper()
     if norm_decision not in {"APPROVED", "REJECTED"}:
@@ -277,13 +307,19 @@ def review_leave_application(
 
     clean_note = (reviewer_note or "").strip() or None
     now = datetime.now().isoformat()
+    scope = get_user_scope(acting_user) if acting_user else {"all_access": True, "class_ids": None}
 
     conn = get_connection()
     try:
         cur = conn.cursor()
-        exists = cur.execute("SELECT id FROM leave_applications WHERE id = ?", (leave_id,)).fetchone()
+        exists = cur.execute(
+            "SELECT id, student_id, class_id, title FROM leave_applications WHERE id = ?",
+            (leave_id,),
+        ).fetchone()
         if not exists:
             raise LookupError("Leave application not found.")
+        if not scope["all_access"] and exists[2] is not None and int(exists[2]) not in (scope.get("class_ids") or []):
+            raise PermissionError("Cannot review leave applications outside your authorized scope.")
 
         cur.execute(
             """
@@ -298,6 +334,15 @@ def review_leave_application(
             f"{_LEAVE_SELECT_SQL} WHERE la.id = ?",
             (leave_id,),
         ).fetchone()
+        student_user = cur.execute("SELECT id FROM users WHERE student_id = ?", (exists[1],)).fetchone()
+        if student_user:
+            create_notification(
+                int(student_user[0]),
+                f"Leave Request {norm_decision}",
+                f"Your leave '{exists[3]}' was {norm_decision.lower()} by {reviewer_username}.",
+                category="LEAVE",
+                link_path="/student",
+            )
         write_audit_log(
             f"leave.{norm_decision.lower()}",
             entity_type="leave_application",
@@ -309,12 +354,41 @@ def review_leave_application(
         conn.close()
 
 
+def escalate_leave_application(leave_id: int, escalation_note: Optional[str], acting_user: dict) -> dict:
+    scope = get_user_scope(acting_user)
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT id, class_id, title FROM leave_applications WHERE id = ?", (leave_id,)).fetchone()
+        if not row:
+            raise LookupError("Leave application not found.")
+        if not scope["all_access"] and row[1] is not None and int(row[1]) not in (scope.get("class_ids") or []):
+            raise PermissionError("Cannot escalate leave outside your department.")
+        conn.execute(
+            "UPDATE leave_applications SET escalated_to_admin = 1, escalation_note = ? WHERE id = ?",
+            ((escalation_note or "").strip() or f"Escalated by {acting_user.get('username')}", leave_id),
+        )
+        conn.commit()
+        for (admin_uid,) in conn.execute("SELECT id FROM users WHERE role = 'admin' AND is_active = 1").fetchall():
+            create_notification(
+                int(admin_uid),
+                "Escalated Leave Request",
+                f"Leave #{leave_id} ('{row[2]}') was escalated to Super Admin.",
+                category="LEAVE_ESCALATION",
+                link_path="/leaves",
+            )
+        full_row = conn.execute(f"{_LEAVE_SELECT_SQL} WHERE la.id = ?", (leave_id,)).fetchone()
+        write_audit_log("leave.escalated", entity_type="leave_application", entity_id=str(leave_id), details=f"by={acting_user.get('username')}")
+        return _row_to_leave_dict(full_row)
+    finally:
+        conn.close()
+
+
 def get_leave_attachment_for_viewer(leave_id: int, current_user: dict) -> tuple[Path, str, str]:
     conn = get_connection()
     try:
         row = conn.execute(
             """
-            SELECT student_id, attachment_path, attachment_name, attachment_mime
+            SELECT student_id, class_id, attachment_path, attachment_name, attachment_mime
             FROM leave_applications
             WHERE id = ?
             """,
@@ -323,12 +397,16 @@ def get_leave_attachment_for_viewer(leave_id: int, current_user: dict) -> tuple[
         if not row:
             raise LookupError("Leave application not found.")
 
-        owner_student_id, rel_path, orig_name, mime = row
+        owner_student_id, lv_cid, rel_path, orig_name, mime = row
         role = current_user.get("role")
-        is_staff = role in {ROLE_ADMIN, ROLE_TEACHER}
+        is_staff = role in {ROLE_ADMIN, ROLE_HOD, ROLE_TEACHER}
         is_owner = current_user.get("student_id") is not None and int(current_user["student_id"]) == int(owner_student_id)
         if not is_staff and not is_owner:
             raise PermissionError("You do not have permission to view this attachment.")
+        if is_staff and role != ROLE_ADMIN and lv_cid is not None:
+            scope = get_user_scope(current_user)
+            if int(lv_cid) not in (scope.get("class_ids") or []):
+                raise PermissionError("You do not have permission to view attachments outside your scope.")
 
         if not rel_path:
             raise LookupError("This leave application has no attached file.")

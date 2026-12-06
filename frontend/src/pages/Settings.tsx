@@ -39,21 +39,34 @@ interface UserAccountRow {
   student_id: number | null;
   mssv: string | null;
   full_name: string | null;
+  department_ids?: number[];
+  department_names?: string[];
+}
+
+interface DepartmentOption {
+  id: number;
+  code: string;
+  name: string;
 }
 
 export const Settings: React.FC = () => {
   const { selectedClassId, fetchWithAuth, user: currentUser } = useApp();
-  const [activeTab, setActiveTab] = useState<'users' | 'system' | 'integrity' | 'audit'>('users');
+  const isAdmin = currentUser?.role === 'admin';
+  const [activeTab, setActiveTab] = useState<'users' | 'system' | 'integrity' | 'audit'>(
+    currentUser?.role === 'hod' ? 'audit' : 'users'
+  );
   const [preflight, setPreflight] = useState<PreflightData | null>(null);
   const [integrity, setIntegrity] = useState<IntegrityReport | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
 
   const [users, setUsers] = useState<UserAccountRow[]>([]);
+  const [departments, setDepartments] = useState<DepartmentOption[]>([]);
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [userSearch, setUserSearch] = useState<string>('');
   const [newUsername, setNewUsername] = useState<string>('');
   const [newPassword, setNewPassword] = useState<string>('');
-  const [newRole, setNewRole] = useState<'teacher' | 'admin'>('teacher');
+  const [newRole, setNewRole] = useState<'teacher' | 'hod' | 'admin'>('teacher');
+  const [newDeptId, setNewDeptId] = useState<number | ''>('');
   const [resetInputs, setResetInputs] = useState<Record<number, string>>({});
   const [userMessage, setUserMessage] = useState<string | null>(null);
   
@@ -75,18 +88,24 @@ export const Settings: React.FC = () => {
       setIsLoading(true);
       setError(null);
       try {
-        if (selectedClassId) {
-          const preflightData = await fetchWithAuth<PreflightData>(`/api/classes/${selectedClassId}/camera/preflight`);
-          if (!active) return;
-          setPreflight(preflightData);
-        }
-        const [auditData, usersData] = await Promise.all([
-          fetchWithAuth<{ rows: AuditLogRow[] }>('/api/audit/logs?limit=50'),
-          fetchWithAuth<{ users: UserAccountRow[] }>('/api/admin/users'),
-        ]);
+        const auditData = await fetchWithAuth<{ rows: AuditLogRow[] }>('/api/audit/logs?limit=50');
         if (!active) return;
         setAuditLogs(auditData.rows);
-        setUsers(usersData.users);
+
+        if (isAdmin) {
+          if (selectedClassId) {
+            const preflightData = await fetchWithAuth<PreflightData>(`/api/classes/${selectedClassId}/camera/preflight`);
+            if (!active) return;
+            setPreflight(preflightData);
+          }
+          const [usersData, deptData] = await Promise.all([
+            fetchWithAuth<{ users: UserAccountRow[] }>('/api/admin/users'),
+            fetchWithAuth<{ departments: DepartmentOption[] }>('/api/departments'),
+          ]);
+          if (!active) return;
+          setUsers(usersData.users);
+          setDepartments(deptData.departments || []);
+        }
       } catch (err: unknown) {
         if (!active) return;
         console.error(err);
@@ -99,7 +118,7 @@ export const Settings: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedClassId, activeTab, fetchWithAuth]);
+  }, [selectedClassId, activeTab, isAdmin, fetchWithAuth]);
 
   const handleCreateStaffUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,9 +127,14 @@ export const Settings: React.FC = () => {
     try {
       await fetchWithAuth('/api/admin/users', {
         method: 'POST',
-        body: JSON.stringify({ username: newUsername, password: newPassword, role: newRole }),
+        body: JSON.stringify({
+          username: newUsername,
+          password: newPassword,
+          role: newRole,
+          department_ids: newDeptId ? [Number(newDeptId)] : undefined,
+        }),
       });
-      setUserMessage(`Created ${newRole} account "${newUsername.trim()}".`);
+      setUserMessage(`Created ${newRole.toUpperCase()} account "${newUsername.trim()}".`);
       setNewUsername('');
       setNewPassword('');
       await loadUsers();
@@ -197,43 +221,47 @@ export const Settings: React.FC = () => {
 
       {/* Tabs Menu */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
-        <button
-          onClick={() => setActiveTab('users')}
-          className="btn"
-          style={{
-            height: '34px',
-            gap: '0.4rem',
-            borderColor: activeTab === 'users' ? 'var(--primary)' : 'var(--border)',
-            backgroundColor: activeTab === 'users' ? 'var(--surface-raised)' : 'transparent',
-            color: activeTab === 'users' ? 'var(--primary)' : 'var(--text-primary)'
-          }}
-        >
-          <Users size={15} /> Users & Roles ({users.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('system')}
-          className="btn"
-          style={{
-            height: '34px',
-            borderColor: activeTab === 'system' ? 'var(--primary)' : 'var(--border)',
-            backgroundColor: activeTab === 'system' ? 'var(--surface-raised)' : 'transparent',
-            color: activeTab === 'system' ? 'var(--primary)' : 'var(--text-primary)'
-          }}
-        >
-          System Configuration
-        </button>
-        <button
-          onClick={() => setActiveTab('integrity')}
-          className="btn"
-          style={{
-            height: '34px',
-            borderColor: activeTab === 'integrity' ? 'var(--primary)' : 'var(--border)',
-            backgroundColor: activeTab === 'integrity' ? 'var(--surface-raised)' : 'transparent',
-            color: activeTab === 'integrity' ? 'var(--primary)' : 'var(--text-primary)'
-          }}
-        >
-          Data Integrity Check
-        </button>
+        {isAdmin && (
+          <>
+            <button
+              onClick={() => setActiveTab('users')}
+              className="btn"
+              style={{
+                height: '34px',
+                gap: '0.4rem',
+                borderColor: activeTab === 'users' ? 'var(--primary)' : 'var(--border)',
+                backgroundColor: activeTab === 'users' ? 'var(--surface-raised)' : 'transparent',
+                color: activeTab === 'users' ? 'var(--primary)' : 'var(--text-primary)'
+              }}
+            >
+              <Users size={15} /> Users & Roles ({users.length})
+            </button>
+            <button
+              onClick={() => setActiveTab('system')}
+              className="btn"
+              style={{
+                height: '34px',
+                borderColor: activeTab === 'system' ? 'var(--primary)' : 'var(--border)',
+                backgroundColor: activeTab === 'system' ? 'var(--surface-raised)' : 'transparent',
+                color: activeTab === 'system' ? 'var(--primary)' : 'var(--text-primary)'
+              }}
+            >
+              System Configuration
+            </button>
+            <button
+              onClick={() => setActiveTab('integrity')}
+              className="btn"
+              style={{
+                height: '34px',
+                borderColor: activeTab === 'integrity' ? 'var(--primary)' : 'var(--border)',
+                backgroundColor: activeTab === 'integrity' ? 'var(--surface-raised)' : 'transparent',
+                color: activeTab === 'integrity' ? 'var(--primary)' : 'var(--text-primary)'
+              }}
+            >
+              Data Integrity Check
+            </button>
+          </>
+        )}
         <button
           onClick={() => setActiveTab('audit')}
           className="btn"
@@ -244,16 +272,16 @@ export const Settings: React.FC = () => {
             color: activeTab === 'audit' ? 'var(--primary)' : 'var(--text-primary)'
           }}
         >
-          Audit Logs
+          {isAdmin ? 'Audit Logs' : 'Department Audit History'}
         </button>
       </div>
 
       {/* Tab 0: Users & Role Governance */}
-      {activeTab === 'users' && (
+      {isAdmin && activeTab === 'users' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           <div className="zuzo-card" style={{ marginBottom: 0 }}>
-            <h3 className="zuzo-card-title">Create Teacher or Admin Account</h3>
-            <form onSubmit={handleCreateStaffUser} className="grid-3" style={{ gap: '1rem', alignItems: 'end' }}>
+            <h3 className="zuzo-card-title">Create Teacher, HOD, or Admin Account</h3>
+            <form onSubmit={handleCreateStaffUser} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 180px 180px auto', gap: '0.75rem', alignItems: 'end' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Username *</label>
                 <input
@@ -261,7 +289,7 @@ export const Settings: React.FC = () => {
                   className="form-input"
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
-                  placeholder="e.g. prof_sharma"
+                  placeholder="e.g. hod_cse / prof_sharma"
                   required
                 />
               </div>
@@ -272,26 +300,39 @@ export const Settings: React.FC = () => {
                   className="form-input"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min 4 characters"
+                  placeholder="Min 6 characters"
                   required
                 />
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Role *</label>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <select
-                    className="form-input"
-                    value={newRole}
-                    onChange={(e) => setNewRole(e.target.value as 'teacher' | 'admin')}
-                  >
-                    <option value="teacher">Teacher (Faculty)</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                  <button type="submit" className="btn btn-primary" style={{ gap: '0.35rem', whiteSpace: 'nowrap' }}>
-                    <UserPlus size={15} /> Create
-                  </button>
-                </div>
+                <select
+                  className="form-input"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as 'teacher' | 'hod' | 'admin')}
+                >
+                  <option value="teacher">Teacher (Faculty)</option>
+                  <option value="hod">HOD (Sub-Admin)</option>
+                  <option value="admin">Super Admin</option>
+                </select>
               </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Department</label>
+                <select
+                  className="form-input"
+                  value={newDeptId}
+                  onChange={(e) => setNewDeptId(e.target.value ? Number(e.target.value) : '')}
+                  disabled={newRole === 'admin'}
+                >
+                  <option value="">-- Optional --</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button type="submit" className="btn btn-primary" style={{ gap: '0.35rem', whiteSpace: 'nowrap', height: '42px' }}>
+                <UserPlus size={15} /> Create
+              </button>
             </form>
           </div>
 
@@ -311,6 +352,7 @@ export const Settings: React.FC = () => {
                 >
                   <option value="ALL">All Roles</option>
                   <option value="admin">Admin</option>
+                  <option value="hod">HOD (Sub-Admin)</option>
                   <option value="teacher">Teacher</option>
                   <option value="student">Student</option>
                 </select>
@@ -348,9 +390,14 @@ export const Settings: React.FC = () => {
                       <tr key={row.id}>
                         <td className="mono" style={{ fontWeight: 700 }}>{row.username}</td>
                         <td>
-                          <span className={`badge ${row.role === 'admin' ? 'badge-absent' : row.role === 'teacher' ? 'badge-late' : 'badge-present'}`}>
+                          <span className={`badge ${row.role === 'admin' ? 'badge-absent' : row.role === 'hod' ? 'badge-late' : row.role === 'teacher' ? 'badge-late' : 'badge-present'}`}>
                             {row.role.toUpperCase()}
                           </span>
+                          {row.department_names && row.department_names.length > 0 && (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginLeft: '0.35rem' }}>
+                              [{row.department_names.join(', ')}]
+                            </span>
+                          )}
                         </td>
                         <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
                           {row.full_name ? `${row.full_name} (${row.mssv})` : '--'}

@@ -18,7 +18,13 @@ export const Login: React.FC = () => {
 
     try {
       const loggedInUser = await login(username, password);
-      navigate(loggedInUser.role === 'student' ? '/student' : '/dashboard');
+      if (loggedInUser.role === 'student') {
+        navigate('/student');
+      } else if (loggedInUser.role === 'hod') {
+        navigate('/hod');
+      } else {
+        navigate('/dashboard');
+      }
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'An unexpected login error occurred.'));
     } finally {
@@ -129,7 +135,7 @@ export const Login: React.FC = () => {
             Welcome Back
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginTop: '0.25rem' }}>
-            Faculty/Admin: use your staff account. Students: use your Roll No. as both Username and initial Password.
+            Admin / HOD / Teacher: use your staff account. Students: use your Roll No. as both Username and initial Password.
           </p>
         </div>
 

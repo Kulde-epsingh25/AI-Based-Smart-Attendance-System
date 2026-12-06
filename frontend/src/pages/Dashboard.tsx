@@ -37,7 +37,11 @@ interface AttendanceTodayData {
 }
 
 interface AdminOverviewData {
+  threshold_pct?: number;
   totals: {
+    departments?: number;
+    programs?: number;
+    hods?: number;
     classes: number;
     students: number;
     enrolled_faces: number;
@@ -45,8 +49,16 @@ interface AdminOverviewData {
     teachers: number;
     subjects: number;
     pending_leaves: number;
+    pending_corrections?: number;
     defaulters_count: number;
   };
+  classes?: {
+    class_id: number;
+    class_name: string;
+    students: number;
+    enrolled_faces: number;
+    subjects: number;
+  }[];
   defaulters: {
     class_id: number;
     class_name: string;
@@ -65,6 +77,7 @@ export const Dashboard: React.FC = () => {
   const [summary, setSummary] = useState<SummaryData | null>(null);
   const [attendance, setAttendance] = useState<AttendanceTodayData | null>(null);
   const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(null);
+  const [showAllDefaulters, setShowAllDefaulters] = useState<boolean>(false);
   const [pendingLeavesCount, setPendingLeavesCount] = useState<number>(0);
   const [classSubjectsCount, setClassSubjectsCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
@@ -196,8 +209,14 @@ export const Dashboard: React.FC = () => {
               <h3 className="zuzo-card-title" style={{ marginBottom: 0 }}>Institution Admin Overview</h3>
             </div>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button onClick={() => navigate('/institution')} className="btn" style={{ height: '32px', fontSize: '0.8rem' }}>
+                Departments &amp; Policy
+              </button>
+              <button onClick={() => navigate('/corrections')} className="btn" style={{ height: '32px', fontSize: '0.8rem' }}>
+                Corrections ({adminOverview.totals.pending_corrections ?? 0})
+              </button>
               <button onClick={() => navigate('/settings')} className="btn" style={{ height: '32px', fontSize: '0.8rem' }}>
-                Manage Users & Roles
+                Manage Users &amp; Roles
               </button>
               <button onClick={() => navigate('/leaves')} className="btn btn-primary" style={{ height: '32px', fontSize: '0.8rem' }}>
                 Review Leaves ({adminOverview.totals.pending_leaves})
@@ -205,43 +224,128 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem', marginBottom: adminOverview.defaulters.length > 0 ? '1rem' : 0 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.75rem', marginBottom: '1.25rem' }}>
+            <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Departments / Programs</div>
+              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>
+                {adminOverview.totals.departments ?? 0} / {adminOverview.totals.programs ?? 0}
+              </div>
+            </div>
+            <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>HODs / Teachers</div>
+              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>
+                {adminOverview.totals.hods ?? 0} / {adminOverview.totals.teachers}
+              </div>
+            </div>
             <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
               <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Classes / Subjects</div>
               <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>{adminOverview.totals.classes} / {adminOverview.totals.subjects}</div>
             </div>
             <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Active Teachers</div>
-              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>{adminOverview.totals.teachers}</div>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Students / Face Coverage</div>
+              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>
+                {adminOverview.totals.students} ({adminOverview.totals.face_coverage_pct}%)
+              </div>
             </div>
             <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Face Coverage</div>
-              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700 }}>{adminOverview.totals.face_coverage_pct}%</div>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Pending Leaves / Corr.</div>
+              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--warning)' }}>
+                {adminOverview.totals.pending_leaves} / {adminOverview.totals.pending_corrections ?? 0}
+              </div>
             </div>
             <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Pending Leaves</div>
-              <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--warning)' }}>{adminOverview.totals.pending_leaves}</div>
-            </div>
-            <div style={{ padding: '0.75rem', borderRadius: '8px', backgroundColor: 'var(--surface-raised)' }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Defaulters (&lt; 75%)</div>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Defaulters (&lt; {adminOverview.threshold_pct ?? 75}%)
+              </div>
               <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--danger)' }}>{adminOverview.totals.defaulters_count}</div>
             </div>
           </div>
 
-          {adminOverview.defaulters.length > 0 && (
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', fontWeight: 700, color: 'var(--danger)', marginBottom: '0.5rem' }}>
-                <AlertTriangle size={14} /> Low-Attendance Students Across Institution (&lt; 75%)
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                {adminOverview.defaulters.slice(0, 8).map((d) => (
-                  <span key={`${d.class_id}-${d.mssv}`} className="badge badge-absent" style={{ fontSize: '0.75rem' }}>
-                    {d.class_name} · {d.full_name} ({d.percentage}%)
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.25rem', borderTop: '1px solid var(--border)', paddingTop: '1rem' }}>
+            {adminOverview.classes && adminOverview.classes.length > 0 && (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                    Classes Breakdown
                   </span>
-                ))}
+                  <button type="button" className="btn" style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.74rem' }} onClick={() => navigate('/classes')}>
+                    Manage Classes
+                  </button>
+                </div>
+                <div className="table-container">
+                  <table className="zuzo-table">
+                    <thead>
+                      <tr>
+                        <th>Class</th>
+                        <th>Students</th>
+                        <th>Enrolled Faces</th>
+                        <th>Subjects</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {adminOverview.classes.map((c) => (
+                        <tr key={c.class_id}>
+                          <td><strong>{c.class_name}</strong></td>
+                          <td>{c.students}</td>
+                          <td>{c.enrolled_faces}</td>
+                          <td>{c.subjects}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+
+            {adminOverview.defaulters.length > 0 && (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 700, color: 'var(--danger)', textTransform: 'uppercase' }}>
+                    <AlertTriangle size={14} /> Low-Attendance Students (&lt; {adminOverview.threshold_pct ?? 75}%) — {adminOverview.totals.defaulters_count} Total
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    {adminOverview.defaulters.length > 6 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.74rem' }}
+                        onClick={() => setShowAllDefaulters((prev) => !prev)}
+                      >
+                        {showAllDefaulters ? 'Show Top 6' : `View All (${adminOverview.defaulters.length})`}
+                      </button>
+                    )}
+                    <button type="button" className="btn" style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.74rem' }} onClick={() => navigate('/reports')}>
+                      Reports
+                    </button>
+                  </div>
+                </div>
+                <div className="table-container" style={{ maxHeight: showAllDefaulters ? '300px' : '240px', overflowY: 'auto' }}>
+                  <table className="zuzo-table">
+                    <thead>
+                      <tr>
+                        <th>Roll No.</th>
+                        <th>Student Name</th>
+                        <th>Class</th>
+                        <th>Attended</th>
+                        <th>Rate</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(showAllDefaulters ? adminOverview.defaulters : adminOverview.defaulters.slice(0, 6)).map((d) => (
+                        <tr key={`${d.class_id}-${d.mssv}`}>
+                          <td className="mono">{d.mssv}</td>
+                          <td><strong>{d.full_name}</strong></td>
+                          <td>{d.class_name}</td>
+                          <td className="mono">{d.attended}/{d.total_sessions}</td>
+                          <td><span className="badge badge-absent">{d.percentage}%</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

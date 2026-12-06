@@ -60,6 +60,12 @@ export const LiveAttendance: React.FC = () => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
 
   const [isRunning, setIsRunning] = useState(false);
+  const [cameraMode, setCameraMode] = useState<'browser' | 'cctv'>('browser');
+  const [cctvStreamUrl, setCctvStreamUrl] = useState('');
+  const [cctvCameraIndex, setCctvCameraIndex] = useState(0);
+  const [cctvProfile, setCctvProfile] = useState<'default' | 'smooth' | 'accurate'>('default');
+  const [cctvRunning, setCctvRunning] = useState(false);
+  const [windowStatus, setWindowStatus] = useState<{ open: boolean; enforce: boolean; start: string; end: string; message: string } | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [detectedCount, setDetectedCount] = useState(0);
 
@@ -161,16 +167,23 @@ export const LiveAttendance: React.FC = () => {
       if (!selectedClassId) return;
       try {
         const subQuery = selectedSubjectId ? `&subject_id=${selectedSubjectId}` : '';
-        const [attData, telData] = await Promise.all([
+        const winQuery = selectedSubjectId ? `?subject_id=${selectedSubjectId}` : '';
+        const [attData, telData, winData, cctvData] = await Promise.all([
           fetchWithAuth<{
             rows: AttendanceRow[];
             summary: { present: number; late: number; absent: number; unknown: number; total: number };
           }>(`/api/classes/${selectedClassId}/attendance/today?deadline_hour=${deadlineHour}&deadline_minute=${deadlineMinute}${subQuery}`),
-          fetchWithAuth<{ rows: TelemetryData[] }>(`/api/recognition/events?class_id=${selectedClassId}&limit=1`)
+          fetchWithAuth<{ rows: TelemetryData[] }>(`/api/recognition/events?class_id=${selectedClassId}&limit=1`),
+          fetchWithAuth<{ open: boolean; enforce: boolean; start: string; end: string; message: string }>(
+            `/api/classes/${selectedClassId}/attendance/window-status${winQuery}`
+          ),
+          fetchWithAuth<{ running: boolean }>('/api/camera/status'),
         ]);
         if (!active) return;
         setAttendanceRows(attData.rows);
         setSummary(attData.summary);
+        setWindowStatus(winData);
+        setCctvRunning(Boolean(cctvData.running));
         if (telData.rows && telData.rows.length > 0) {
           setLatestEvent(telData.rows[0]);
         }
@@ -337,6 +350,51 @@ export const LiveAttendance: React.FC = () => {
     await fetchLatestTelemetryEvent();
   };
 
+  const handleStartCctv = async () => {
+    if (!selectedClassId) return;
+    setIsLoading(true);
+    setCameraError(null);
+    try {
+      await fetchWithAuth(`/api/classes/${selectedClassId}/camera/start`, {
+        method: 'POST',
+        body: JSON.stringify({
+          camera_index: cctvCameraIndex,
+          stream_url: cctvStreamUrl.trim() || null,
+          deadline_hour: deadlineHour,
+          deadline_minute: deadlineMinute,
+          profile: cctvProfile,
+        }),
+      });
+      setCctvRunning(true);
+      dataTimerRef.current = window.setInterval(() => {
+        fetchAttendanceData();
+        fetchLatestTelemetryEvent();
+      }, 2000);
+    } catch (err: unknown) {
+      setCameraError(getErrorMessage(err, 'Failed to start CCTV / Native camera feed.'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleStopCctv = async () => {
+    setIsLoading(true);
+    try {
+      await fetchWithAuth('/api/camera/stop', { method: 'POST', body: JSON.stringify({}) });
+      setCctvRunning(false);
+      if (dataTimerRef.current !== null) {
+        window.clearInterval(dataTimerRef.current);
+        dataTimerRef.current = null;
+      }
+      await fetchAttendanceData();
+      await fetchLatestTelemetryEvent();
+    } catch (err: unknown) {
+      setCameraError(getErrorMessage(err, 'Failed to stop CCTV camera.'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleClearAttendance = async () => {
     if (!selectedClassId) return;
     if (!window.confirm("Are you sure you want to clear today's attendance records for this class? This cannot be undone.")) return;
@@ -415,33 +473,117 @@ export const LiveAttendance: React.FC = () => {
         </div>
       )}
 
+      {windowStatus && (
+        <div
+          className="zuzo-card"
+          style={{
+            backgroundColor: windowStatus.open ? 'rgba(34, 197, 94, 0.08)' : 'rgba(239, 68, 68, 0.12)',
+            border: `1px solid ${windowStatus.open ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.4)'}`,
+            color: windowStatus.open ? '#4ade80' : '#fca5a5',
+            padding: '0.75rem 1rem',
+            marginBottom: '1.25rem',
+            fontSize: '0.84rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.5rem',
+          }}
+        >
+          <span><strong>Attendance Window:</strong> {windowStatus.message}</span>
+          <span className="mono" style={{ fontSize: '0.76rem' }}>
+            {windowStatus.enforce ? `Enforced (${windowStatus.start}–${windowStatus.end})` : 'Policy: Open'}
+          </span>
+        </div>
+      )}
+
       {/* 3-Column Grid Layout */}
       <div className="grid-3" style={{ gridTemplateColumns: '420px 1fr 380px', gap: '1.25rem' }}>
 
-        {/* Column 1: Live Browser Camera Feed + Controls */}
+        {/* Column 1: Live Browser Camera / CCTV Stream Controls */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           <div className="zuzo-card console-dark" style={{ border: '1px solid #2b2925', marginBottom: 0 }}>
-            <div style={{ width: '100%', height: '250px', backgroundColor: '#090d16', borderRadius: '10px', border: '1px solid #2b2925', position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
-              {isRunning ? (
-                <>
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
-                  />
-                  <canvas
-                    ref={overlayRef}
-                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-                  />
-                </>
-              ) : (
-                <div style={{ textAlign: 'center', color: '#9ca3af', padding: '1rem' }}>
-                  <Camera size={36} style={{ color: '#5c5952', margin: '0 auto 0.5rem' }} />
-                  <div style={{ fontSize: '0.85rem' }}>Click Start Live Camera below to begin scanning faces.</div>
-                </div>
-              )}
+            <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '0.9rem' }}>
+              <button
+                type="button"
+                className={`btn ${cameraMode === 'browser' ? 'btn-primary' : ''}`}
+                style={{ flex: 1, height: '32px', fontSize: '0.78rem' }}
+                disabled={isRunning || cctvRunning}
+                onClick={() => setCameraMode('browser')}
+              >
+                Classroom Webcam
+              </button>
+              <button
+                type="button"
+                className={`btn ${cameraMode === 'cctv' ? 'btn-primary' : ''}`}
+                style={{ flex: 1, height: '32px', fontSize: '0.78rem' }}
+                disabled={isRunning || cctvRunning}
+                onClick={() => setCameraMode('cctv')}
+              >
+                CCTV / RTSP Camera
+              </button>
             </div>
+
+            {cameraMode === 'browser' ? (
+              <div style={{ width: '100%', height: '250px', backgroundColor: '#090d16', borderRadius: '10px', border: '1px solid #2b2925', position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
+                {isRunning ? (
+                  <>
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
+                    />
+                    <canvas
+                      ref={overlayRef}
+                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
+                    />
+                  </>
+                ) : (
+                  <div style={{ textAlign: 'center', color: '#9ca3af', padding: '1rem' }}>
+                    <Camera size={36} style={{ color: '#5c5952', margin: '0 auto 0.5rem' }} />
+                    <div style={{ fontSize: '0.85rem' }}>Click Start Live Camera below to begin scanning faces.</div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ padding: '0.85rem', backgroundColor: '#090d16', borderRadius: '10px', border: '1px solid #2b2925', marginBottom: '1rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
+                  <strong>Fixed CCTV / IP Stream Runner</strong>
+                  <div style={{ fontSize: '0.74rem', color: '#94a3b8' }}>Enter RTSP/HTTP URL for a hall CCTV feed or use local device index (0, 1).</div>
+                </div>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="rtsp://user:pass@192.168.1.50:554/stream1 (optional)"
+                  value={cctvStreamUrl}
+                  onChange={(e) => setCctvStreamUrl(e.target.value)}
+                  disabled={cctvRunning}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={8}
+                    className="form-input"
+                    value={cctvCameraIndex}
+                    onChange={(e) => setCctvCameraIndex(Number(e.target.value))}
+                    disabled={cctvRunning || Boolean(cctvStreamUrl.trim())}
+                    title="Camera Index"
+                  />
+                  <select
+                    className="form-input"
+                    value={cctvProfile}
+                    onChange={(e) => setCctvProfile(e.target.value as 'default' | 'smooth' | 'accurate')}
+                    disabled={cctvRunning}
+                  >
+                    <option value="default">Default Profile</option>
+                    <option value="smooth">Smooth (Fast FPS)</option>
+                    <option value="accurate">Accurate (Strict)</option>
+                  </select>
+                </div>
+              </div>
+            )}
 
             <div className="form-group">
               <label className="form-label">Subject Session</label>
@@ -491,15 +633,27 @@ export const LiveAttendance: React.FC = () => {
             </div>
 
             <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {isRunning ? (
-                <button onClick={handleStopCamera} className="btn btn-primary" style={{ backgroundColor: '#ef4444', borderColor: '#ef4444', color: '#ffffff', width: '100%', gap: '0.5rem' }} disabled={isLoading}>
+              {cameraMode === 'browser' ? (
+                isRunning ? (
+                  <button onClick={handleStopCamera} className="btn btn-primary" style={{ backgroundColor: '#ef4444', borderColor: '#ef4444', color: '#ffffff', width: '100%', gap: '0.5rem' }} disabled={isLoading}>
+                    <Square size={16} fill="#ffffff" />
+                    Stop Camera
+                  </button>
+                ) : (
+                  <button onClick={handleStartCamera} className="btn btn-primary" style={{ width: '100%', gap: '0.5rem' }} disabled={isLoading || (windowStatus !== null && !windowStatus.open)}>
+                    <Play size={16} fill="#ffffff" />
+                    {windowStatus && !windowStatus.open ? 'Attendance Window Closed' : 'Start Live Camera'}
+                  </button>
+                )
+              ) : cctvRunning ? (
+                <button onClick={handleStopCctv} className="btn btn-primary" style={{ backgroundColor: '#ef4444', borderColor: '#ef4444', color: '#ffffff', width: '100%', gap: '0.5rem' }} disabled={isLoading}>
                   <Square size={16} fill="#ffffff" />
-                  Stop Camera
+                  Stop CCTV / Stream
                 </button>
               ) : (
-                <button onClick={handleStartCamera} className="btn btn-primary" style={{ width: '100%', gap: '0.5rem' }} disabled={isLoading}>
+                <button onClick={handleStartCctv} className="btn btn-primary" style={{ width: '100%', gap: '0.5rem' }} disabled={isLoading || (windowStatus !== null && !windowStatus.open)}>
                   <Play size={16} fill="#ffffff" />
-                  Start Live Camera
+                  {windowStatus && !windowStatus.open ? 'Attendance Window Closed' : 'Start CCTV / RTSP Stream'}
                 </button>
               )}
             </div>

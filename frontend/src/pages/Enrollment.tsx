@@ -14,6 +14,7 @@ export const Enrollment: React.FC = () => {
   const [missingStudents, setMissingStudents] = useState<Student[]>([]);
   const [enrollMode, setEnrollMode] = useState<'roster' | 'free'>('roster');
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
 
   const [personKey, setPersonKey] = useState('');
   const [fullName, setFullName] = useState('');
@@ -423,9 +424,23 @@ export const Enrollment: React.FC = () => {
 
             {enrollMode === 'roster' ? (
               <div>
-                <label className="form-label" style={{ marginBottom: '0.5rem' }}>Select student without enrolled face</label>
+                <label className="form-label" style={{ marginBottom: '0.4rem' }}>Select student without enrolled face</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Search by Roll No. or Name..."
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  style={{ height: '34px', fontSize: '0.84rem', marginBottom: '0.6rem' }}
+                  disabled={isCapturing}
+                />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '300px', overflowY: 'auto' }}>
-                  {missingStudents.map((student) => (
+                  {missingStudents
+                    .filter((st) => {
+                      const q = studentSearch.trim().toLowerCase();
+                      return !q || st.mssv.toLowerCase().includes(q) || st.full_name.toLowerCase().includes(q);
+                    })
+                    .map((student) => (
                     <button
                       key={student.id}
                       onClick={() => handleStudentSelect(student)}

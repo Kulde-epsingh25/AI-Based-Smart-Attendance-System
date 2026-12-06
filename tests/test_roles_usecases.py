@@ -42,6 +42,17 @@ def role_env(tmp_path, monkeypatch):
         (cse_id, "Algorithms", "CS302", "Prof. Verma", "teacher", now_iso),
     )
     algo_id = cur.lastrowid
+
+    # Grant seeded teacher explicit assignment on CSE / Algorithms
+    t_row = cur.execute("SELECT id FROM users WHERE username = 'teacher'").fetchone()
+    if t_row:
+        cur.execute(
+            """
+            INSERT INTO faculty_assignments (teacher_user_id, class_id, subject_id, academic_year, is_active, assigned_by, created_at)
+            VALUES (?, ?, ?, '2026-27', 1, 'admin', ?)
+            """,
+            (int(t_row[0]), cse_id, algo_id, now_iso),
+        )
     conn.commit()
     conn.close()
 

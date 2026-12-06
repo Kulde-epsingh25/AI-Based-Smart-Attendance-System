@@ -1,0 +1,20 @@
+Category,Metric,Unit,Measured Result,Notes
+AI Model Performance,"Face Recognition (Local 16 raw frames, 2 identities)",%,100.0% (16/16),In-subject smoke check; external unseen multi-participant FAR/FRR dataset pending
+AI Model Performance,Face Recognition Open-Set Precision / Recall / FAR / FRR,%,PENDING_EXTERNAL_DATASET,Requires 20-30 unseen participant + unknown sessions (Phase 2)
+AI Model Performance,Liveness Passive PAD Bona-Fide Live Rate (Local 16 frames),%,100.0% (mean live=0.9969),Unresolved=0%; spoof APCER/ACER requires printed/replay attack captures
+AI Model Performance,MiniFASNetV2 ONNX Inference Latency (Mean / P95),ms,7.14 / 24.02,n=16 samples on CPUExecutionProvider
+AI Model Performance,Model Cold Load (InsightFace + MiniFASNet + db.pkl),ms,1908.94,CPUExecutionProvider
+Real-Time Processing,1-Face Pipeline Latency (Mean / P50 / P95 / P99),ms,205.07 / 197.26 / 248.09 / 273.26,1280x720 frame_scale=0.4 (15 timed frames)
+Real-Time Processing,1-Face Average / Min FPS,FPS,4.88 / 3.58,CPU throughput=4.88 faces/sec
+Real-Time Processing,5-Face Average FPS / Throughput,FPS | Faces/sec,2.83 FPS | 14.17 faces/s,P95=370.05 ms
+Real-Time Processing,10-Face Average FPS / Throughput,FPS | Faces/sec,1.77 FPS | 17.68 faces/s,P95=594.12 ms
+Real-Time Processing,15-Face Average FPS / Throughput,FPS | Faces/sec,1.25 FPS | 18.75 faces/s,P95=816.11 ms
+Application Performance,API Endpoint Latency - Login (bcrypt),ms,Mean 221.45 / P95 238.45,"30 samples, 0 errors"
+Application Performance,API Endpoint Latency - Student Search,ms,Mean 8.39 / P95 24.27,"30 samples, 0 errors"
+Application Performance,API Endpoint Latency - Attendance Mark (Write),ms,Mean 32.55 / P95 48.83,"30 samples, 0 errors"
+Application Performance,Concurrent Load (1 -> 20 Users Throughput),req/s,34.22 -> 45.08,"0.0% error rate across 1,716 requests"
+Application Performance,Database Read Latency (Mean / P95),ms,0.079 / 0.099,"SQLite 100 queries, DB size 288.0 KB"
+Application Performance,Database Write Latency (Mean / P95),ms,9.543 / 9.963,SQLite 100 transactions
+Resources,AI Pipeline Memory Footprint (Idle / Loaded / Peak),MB,78.34 / 305.65 / 637.33,Windows GetProcessMemoryInfo
+Attendance Reliability,Correct Attendance Decision Rate (AT-01..AT-10),%,100.0% (10/10),"Includes duplicate rejection, locks, leaves, holidays"
+Attendance Reliability,Duplicate Record Rate / False Attendance Rate,%,0.0% / 0.0%,Measured across AT-01..AT-10 & 167 backend tests

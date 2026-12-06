@@ -49,7 +49,7 @@ models/*.pb
 
 # Project specific
 tmp/
-reports/
+/reports/
 logs/*.log
 *.log
 *.tsbuildinfo

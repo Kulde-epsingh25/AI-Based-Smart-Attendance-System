@@ -1,0 +1,205 @@
+{
+  "server_peak_ram_mb": 4.76,
+  "api_endpoints": [
+    {
+      "id": "API-01",
+      "scenario": "Login",
+      "samples": 30,
+      "mean_ms": 221.45,
+      "p50_ms": 216.65,
+      "p95_ms": 238.45,
+      "p99_ms": 248.21,
+      "errors": 0
+    },
+    {
+      "id": "API-02",
+      "scenario": "Dashboard Overview",
+      "samples": 30,
+      "mean_ms": 93.18,
+      "p50_ms": 88.75,
+      "p95_ms": 109.0,
+      "p99_ms": 111.83,
+      "errors": 0
+    },
+    {
+      "id": "API-03",
+      "scenario": "Student Search",
+      "samples": 30,
+      "mean_ms": 8.39,
+      "p50_ms": 4.68,
+      "p95_ms": 24.27,
+      "p99_ms": 25.53,
+      "errors": 0
+    },
+    {
+      "id": "API-04",
+      "scenario": "Attendance Retrieval",
+      "samples": 30,
+      "mean_ms": 15.47,
+      "p50_ms": 8.83,
+      "p95_ms": 31.52,
+      "p99_ms": 32.11,
+      "errors": 0
+    },
+    {
+      "id": "API-05",
+      "scenario": "Attendance Marking (Write)",
+      "samples": 30,
+      "mean_ms": 32.55,
+      "p50_ms": 24.71,
+      "p95_ms": 48.83,
+      "p99_ms": 49.61,
+      "errors": 0
+    },
+    {
+      "id": "API-06",
+      "scenario": "Report Export",
+      "samples": 30,
+      "mean_ms": 61.54,
+      "p50_ms": 56.56,
+      "p95_ms": 77.93,
+      "p99_ms": 79.3,
+      "errors": 0
+    },
+    {
+      "id": "API-07",
+      "scenario": "Unauthorized Request (RBAC 403)",
+      "samples": 30,
+      "mean_ms": 11.44,
+      "p50_ms": 8.2,
+      "p95_ms": 26.86,
+      "p99_ms": 28.21,
+      "errors": 0
+    }
+  ],
+  "concurrent_loads": [
+    {
+      "test_id": "LOAD-01",
+      "concurrent_users": 1,
+      "duration_s": 10.05,
+      "total_requests": 344,
+      "successful": 344,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "throughput_rps": 34.22,
+      "mean_ms": 29.17,
+      "p50_ms": 8.87,
+      "p95_ms": 102.18,
+      "p99_ms": 110.6,
+      "server_ram_mb": 4.76
+    },
+    {
+      "test_id": "LOAD-02",
+      "concurrent_users": 5,
+      "duration_s": 10.12,
+      "total_requests": 455,
+      "successful": 455,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "throughput_rps": 44.96,
+      "mean_ms": 110.86,
+      "p50_ms": 109.2,
+      "p95_ms": 211.17,
+      "p99_ms": 291.36,
+      "server_ram_mb": 4.73
+    },
+    {
+      "test_id": "LOAD-03",
+      "concurrent_users": 10,
+      "duration_s": 10.06,
+      "total_requests": 444,
+      "successful": 444,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "throughput_rps": 44.11,
+      "mean_ms": 226.15,
+      "p50_ms": 225.68,
+      "p95_ms": 385.7,
+      "p99_ms": 399.36,
+      "server_ram_mb": 4.73
+    },
+    {
+      "test_id": "LOAD-04",
+      "concurrent_users": 20,
+      "duration_s": 10.49,
+      "total_requests": 473,
+      "successful": 473,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "throughput_rps": 45.08,
+      "mean_ms": 434.74,
+      "p50_ms": 441.4,
+      "p95_ms": 533.24,
+      "p99_ms": 613.88,
+      "server_ram_mb": 4.73
+    }
+  ],
+  "sqlite": {
+    "db_size_kb": 288.0,
+    "read_samples": 100,
+    "read_mean_ms": 0.079,
+    "read_p95_ms": 0.099,
+    "write_samples": 100,
+    "write_mean_ms": 9.543,
+    "write_p95_ms": 9.963
+  },
+  "attendance_correctness": {
+    "total_scenarios": 10,
+    "passed": 10,
+    "accuracy_pct": 100.0,
+    "duplicate_rate_pct": 0.0,
+    "false_attendance_rate_pct": 0.0,
+    "scenarios": [
+      {
+        "id": "AT-01",
+        "description": "Correctly recognized student -> PRESENT",
+        "passed": true
+      },
+      {
+        "id": "AT-02",
+        "description": "Unrecognized/missing face -> Not marked",
+        "passed": true
+      },
+      {
+        "id": "AT-03",
+        "description": "Spoof verdict -> Blocked (allowed=False)",
+        "passed": true
+      },
+      {
+        "id": "AT-04",
+        "description": "Repeated detection -> Single record only",
+        "passed": true
+      },
+      {
+        "id": "AT-05",
+        "description": "Approved leave -> ON_LEAVE on calendar",
+        "passed": true
+      },
+      {
+        "id": "AT-06",
+        "description": "Holiday event -> HOLIDAY on calendar",
+        "passed": true
+      },
+      {
+        "id": "AT-07",
+        "description": "Two subjects same day -> Separate records",
+        "passed": true
+      },
+      {
+        "id": "AT-08",
+        "description": "Simultaneous two-class conflict -> Direct rejection",
+        "passed": true
+      },
+      {
+        "id": "AT-09",
+        "description": "Locked session -> Manual override rejected (403)",
+        "passed": true
+      },
+      {
+        "id": "AT-10",
+        "description": "Approved correction -> Updated to PRESENT + audited",
+        "passed": true
+      }
+    ]
+  }
+}

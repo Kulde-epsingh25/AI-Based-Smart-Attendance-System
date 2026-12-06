@@ -17,20 +17,20 @@ EMBEDDING_DB = "data/embeddings/db.pkl"
 SQL_DB = "app/attendance.db"
 
 def rename_person(old_name, new_name):
-    print(f"--- Đang đổi tên từ '{old_name}' sang '{new_name}' ---")
+    print(f"--- Renaming '{old_name}' to '{new_name}' ---")
     backup_sqlite_db(SQL_DB)
 
-    # 1. Đổi tên thư mục ảnh
+    # 1. Rename image directories
     for base_dir in [RAW_DIR, PROCESSED_DIR]:
         old_path = os.path.join(base_dir, old_name)
         new_path = os.path.join(base_dir, new_name)
         if os.path.exists(old_path):
             os.rename(old_path, new_path)
-            print(f"[OK] Đã đổi tên thư mục: {old_path} -> {new_path}")
+            print(f"[OK] Renamed directory: {old_path} -> {new_path}")
         else:
-            print(f"[!] Không tìm thấy thư mục: {old_path}")
+            print(f"[!] Directory not found: {old_path}")
 
-    # 2. Cập nhật file embeddings (db.pkl)
+    # 2. Update embeddings file (db.pkl)
     if os.path.exists(EMBEDDING_DB):
         with open(EMBEDDING_DB, "rb") as f:
             db = pickle.load(f)
@@ -48,38 +48,38 @@ def rename_person(old_name, new_name):
                 required_keys={new_name},
             )
             if result["ok"]:
-                print(f"[OK] Đã cập nhật vector nhận diện trong {EMBEDDING_DB}")
+                print(f"[OK] Updated recognition embedding in {EMBEDDING_DB}")
             else:
                 print(f"[ERR] Safe embedding save failed: {result['errors']}")
                 return
         else:
-            print(f"[!] Không tìm thấy '{old_name}' trong file embeddings.")
+            print(f"[!] '{old_name}' not found in embeddings file.")
 
-    # 3. Cập nhật SQL Database
+    # 3. Update SQL Database
     if os.path.exists(SQL_DB):
         try:
             conn = sqlite3.connect(SQL_DB)
             cursor = conn.cursor()
             
-            # Chuyển đổi tên mới thành định dạng Họ và Tên (thay _ bằng khoảng trắng)
+            # Convert new key into Full Name format (replace _ with space)
             new_full_name = new_name.replace("_", " ")
 
-            # Cập nhật bảng students (đổi cả db_key và full_name)
+            # Update students table (both db_key and full_name)
             cursor.execute("UPDATE students SET db_key = ?, full_name = ? WHERE db_key = ?", (new_name, new_full_name, old_name))
             updated_students = cursor.rowcount
             
-            # Cập nhật bảng attendance
+            # Update attendance table
             cursor.execute("UPDATE attendance SET student_db_key = ? WHERE student_db_key = ?", (new_name, old_name))
             updated_attendance = cursor.rowcount
             
             conn.commit()
             conn.close()
-            print(f"[OK] Đã cập nhật database SQL: {updated_students} sinh viên, {updated_attendance} bản ghi điểm danh.")
-            print(f"     -> Họ tên mới: {new_full_name}")
+            print(f"[OK] Updated SQL database: {updated_students} students, {updated_attendance} attendance records.")
+            print(f"     -> New full name: {new_full_name}")
         except Exception as e:
-            print(f"[ERR] Lỗi cập nhật database: {e}")
+            print(f"[ERR] Failed to update database: {e}")
 
-    print("\n--- Hoàn tất! ---")
+    print("\n--- Done! ---")
     write_audit_log(
         "person.renamed",
         entity_type="student",
@@ -88,9 +88,9 @@ def rename_person(old_name, new_name):
     )
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Đổi tên người trong hệ thống face attendance.")
-    parser.add_argument("--old", required=True, help="Tên cũ (db_key cũ)")
-    parser.add_argument("--new", required=True, help="Tên mới (db_key mới)")
+    parser = argparse.ArgumentParser(description="Rename a person in the face attendance system.")
+    parser.add_argument("--old", required=True, help="Old key (existing db_key)")
+    parser.add_argument("--new", required=True, help="New key (new db_key)")
     args = parser.parse_args()
     
     rename_person(args.old, args.new)

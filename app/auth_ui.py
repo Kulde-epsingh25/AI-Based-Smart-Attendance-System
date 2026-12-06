@@ -22,7 +22,7 @@ def render_login_gate():
 
     clear_current_user()
     st.markdown(
-        '<h1 class="page-title" style="margin-top:-1rem;">Dang nhap he thong</h1>',
+        '<h1 class="page-title" style="margin-top:-1rem;">System Login</h1>',
         unsafe_allow_html=True,
     )
     
@@ -35,25 +35,25 @@ def render_login_gate():
 
     col1, col2 = st.columns(2)
     with col1:
-        if st.button("🔑 Đăng nhập nhanh Admin", use_container_width=True):
+        if st.button("🔑 Quick Login: Admin", use_container_width=True):
             user = authenticate_user(admin_user, admin_pass)
             if user:
                 set_session_user(st.session_state, user)
                 set_current_user(user)
                 st.rerun()
     with col2:
-        if st.button("👨‍🏫 Đăng nhập nhanh Teacher", use_container_width=True):
+        if st.button("👨‍🏫 Quick Login: Teacher", use_container_width=True):
             user = authenticate_user(teacher_user, teacher_pass)
             if user:
                 set_session_user(st.session_state, user)
                 set_current_user(user)
                 st.rerun()
 
-    st.markdown("<div style='margin-top: 1.5rem;'>Hoặc đăng nhập thủ công:</div>", unsafe_allow_html=True)
+    st.markdown("<div style='margin-top: 1.5rem;'>Or sign in manually:</div>", unsafe_allow_html=True)
     with st.form("login_form", clear_on_submit=False):
-        username = st.text_input("Tai khoan", key="login_username")
-        password = st.text_input("Mat khau", type="password", key="login_password")
-        submitted = st.form_submit_button("Dang nhap", use_container_width=True)
+        username = st.text_input("Username", key="login_username")
+        password = st.text_input("Password", type="password", key="login_password")
+        submitted = st.form_submit_button("Sign In", use_container_width=True)
 
     if submitted:
         user = authenticate_user(username, password)
@@ -61,11 +61,11 @@ def render_login_gate():
             set_session_user(st.session_state, user)
             set_current_user(user)
             st.rerun()
-        st.error("Tai khoan hoac mat khau khong dung, hoac user da bi khoa.")
+        st.error("Invalid username or password, or account is inactive.")
 
     st.info(
-        "Tai khoan mac dinh: admin / admin123 va teacher / teacher123 "
-        "neu chua cau hinh bien moi truong."
+        "Default demo accounts: admin / admin123 and teacher / teacher123 "
+        "(unless overridden via environment variables)."
     )
     st.stop()
 
@@ -75,7 +75,7 @@ def render_logout_control():
     if not current_user:
         return
     st.caption(f"{current_user['username']} ({current_user['role']})")
-    if st.button("Dang xuat", key="btn_logout", use_container_width=True):
+    if st.button("Sign Out", key="btn_logout", use_container_width=True):
         clear_session_user(st.session_state)
         clear_current_user()
         st.rerun()

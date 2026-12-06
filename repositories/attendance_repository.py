@@ -13,8 +13,8 @@ from app.backup import backup_sqlite_db
 class AttendanceRepository:
     """Handles attendance logging, querying, clearing, and export."""
 
-    def log_attendance(self, db_key, class_id, confidence, deadline_hour=8, deadline_minute=0):
-        """Log attendance for a student. Only once per class per day.
+    def log_attendance(self, db_key, class_id, confidence, deadline_hour=8, deadline_minute=0, subject_id=None):
+        """Log attendance for a student. Only once per class/subject per day.
         Returns (logged: bool, status: str).
         """
         conn = get_connection()
@@ -24,7 +24,7 @@ class AttendanceRepository:
         today = now.strftime("%Y-%m-%d")
 
         session_id = get_or_create_attendance_session(
-            class_id, deadline_hour, deadline_minute
+            class_id, deadline_hour, deadline_minute, subject_id=subject_id
         )
 
         c.execute("SELECT id FROM students WHERE db_key=?", (db_key,))
@@ -32,8 +32,11 @@ class AttendanceRepository:
         student_id = student_row[0] if student_row else None
 
         c.execute(
-            "SELECT id FROM attendance WHERE student_db_key=? AND class_id=? AND date=?",
-            (db_key, class_id, today),
+            """
+            SELECT id FROM attendance
+            WHERE student_db_key=? AND class_id=? AND COALESCE(subject_id, 0)=COALESCE(?, 0) AND date=?
+            """,
+            (db_key, class_id, subject_id, today),
         )
         if c.fetchone() is not None:
             conn.close()
@@ -46,12 +49,12 @@ class AttendanceRepository:
         c.execute(
             """
             INSERT INTO attendance (
-                student_db_key, class_id, date, timestamp, confidence,
+                student_db_key, class_id, subject_id, date, timestamp, confidence,
                 status, session_id, student_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (db_key, class_id, today, now.isoformat(), confidence, status, session_id, student_id),
+            (db_key, class_id, subject_id, today, now.isoformat(), confidence, status, session_id, student_id),
         )
         conn.commit()
         conn.close()
@@ -59,11 +62,11 @@ class AttendanceRepository:
             "attendance.logged",
             entity_type="attendance",
             entity_id=db_key,
-            details=f"class_id={class_id};session_id={session_id};confidence={confidence}",
+            details=f"class_id={class_id};subject_id={subject_id};session_id={session_id};confidence={confidence}",
         )
         return True, status
 
-    def get_full_attendance(self, class_id, deadline_hour=8, deadline_minute=0):
+    def get_full_attendance(self, class_id, deadline_hour=8, deadline_minute=0, subject_id=None):
         """Get full class roster with attendance status."""
         conn = get_connection()
         today = datetime.now().strftime("%Y-%m-%d")
@@ -71,7 +74,7 @@ class AttendanceRepository:
         query = """
             SELECT
                 s.mssv AS "MSSV",
-                s.full_name AS "Họ và Tên",
+                s.full_name AS "Full Name",
                 s.db_key,
                 a.timestamp,
                 a.status
@@ -79,11 +82,12 @@ class AttendanceRepository:
             JOIN class_students cs ON s.id = cs.student_id
             LEFT JOIN attendance a ON a.student_db_key = s.db_key
                                     AND a.class_id = ?
+                                    AND COALESCE(a.subject_id, 0) = COALESCE(?, 0)
                                     AND a.date = ?
             WHERE cs.class_id = ?
             ORDER BY s.full_name
         """
-        df = pd.read_sql_query(query, conn, params=(class_id, today, class_id))
+        df = pd.read_sql_query(query, conn, params=(class_id, subject_id, today, class_id))
         conn.close()
 
         rows = []
@@ -91,7 +95,7 @@ class AttendanceRepository:
 
         for _, row in df.iterrows():
             mssv = row["MSSV"]
-            name = row["Họ và Tên"]
+            name = row["Full Name"]
             db_key = row["db_key"]
 
             if db_key is None or db_key == "":
@@ -114,21 +118,24 @@ class AttendanceRepository:
 
             rows.append({
                 "MSSV": mssv,
-                "Họ và Tên": name,
-                "Thời Gian": time_str,
-                "Trạng Thái": status,
+                "Full Name": name,
+                "Time": time_str,
+                "Status": status,
             })
 
         return pd.DataFrame(rows)
 
-    def get_attended_today(self, class_id):
-        """Get set of db_keys that already attended today for a class."""
+    def get_attended_today(self, class_id, subject_id=None):
+        """Get set of db_keys that already attended today for a class/subject."""
         conn = get_connection()
         c = conn.cursor()
         today = datetime.now().strftime("%Y-%m-%d")
         c.execute(
-            "SELECT student_db_key FROM attendance WHERE class_id=? AND date=?",
-            (class_id, today),
+            """
+            SELECT student_db_key FROM attendance
+            WHERE class_id=? AND COALESCE(subject_id, 0)=COALESCE(?, 0) AND date=?
+            """,
+            (class_id, subject_id, today),
         )
         attended = {row[0] for row in c.fetchall()}
         conn.close()
@@ -144,18 +151,27 @@ class AttendanceRepository:
         conn.close()
         return df
 
-    def export_csv(self, class_id=None, export_path="app/attendance_export.csv"):
+    def export_csv(self, class_id=None, export_path="app/attendance_export.csv", subject_id=None):
         """Export attendance to CSV and return the path."""
         conn = get_connection()
         if class_id:
             today = datetime.now().strftime("%Y-%m-%d")
-            query = """
-                SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
-                FROM attendance a
-                LEFT JOIN students s ON a.student_db_key = s.db_key
-                WHERE a.class_id = ? AND a.date = ?
-            """
-            df = pd.read_sql_query(query, conn, params=(class_id, today))
+            if subject_id is not None:
+                query = """
+                    SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
+                    FROM attendance a
+                    LEFT JOIN students s ON a.student_db_key = s.db_key
+                    WHERE a.class_id = ? AND a.subject_id = ? AND a.date = ?
+                """
+                df = pd.read_sql_query(query, conn, params=(class_id, subject_id, today))
+            else:
+                query = """
+                    SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
+                    FROM attendance a
+                    LEFT JOIN students s ON a.student_db_key = s.db_key
+                    WHERE a.class_id = ? AND a.date = ?
+                """
+                df = pd.read_sql_query(query, conn, params=(class_id, today))
         else:
             df = pd.read_sql_query("SELECT * FROM attendance", conn)
         df.to_csv(export_path, index=False)
@@ -164,18 +180,21 @@ class AttendanceRepository:
             "report.exported",
             entity_type="class" if class_id else "attendance",
             entity_id=str(class_id) if class_id else None,
-            details=f"path={export_path};rows={len(df)}",
+            details=f"path={export_path};subject_id={subject_id};rows={len(df)}",
         )
         return export_path
 
-    def clear_today(self, class_id=None):
+    def clear_today(self, class_id=None, subject_id=None):
         """Clear attendance for today."""
         backup_sqlite_db(DB_PATH)
         conn = get_connection()
         c = conn.cursor()
         if class_id:
             today = datetime.now().strftime("%Y-%m-%d")
-            c.execute("DELETE FROM attendance WHERE class_id=? AND date=?", (class_id, today))
+            if subject_id is not None:
+                c.execute("DELETE FROM attendance WHERE class_id=? AND subject_id=? AND date=?", (class_id, subject_id, today))
+            else:
+                c.execute("DELETE FROM attendance WHERE class_id=? AND date=?", (class_id, today))
         else:
             c.execute("DELETE FROM attendance")
         conn.commit()

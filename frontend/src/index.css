@@ -6,22 +6,22 @@
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&display=swap');
 
 :root {
-  --primary: #ce1628; /* Đỏ HUST chủ đạo */
+  --primary: #ce1628; /* Primary accent red */
   --primary-hover: #981e22;
   --primary-rgb: 206, 22, 40;
-  --surface: #f4f6f9; /* Nền xám sữa sáng sủa như HUST QLDT */
-  --surface-card: #ffffff; /* Bento card trắng tinh khiết */
+  --surface: #f4f6f9; /* Light neutral background */
+  --surface-card: #ffffff; /* Pure white Bento card */
   --surface-hover: #f8fafc;
   --surface-raised: #f1f5f9;
   --surface-panel: #e2e8f0;
-  --surface-muted: #fef2f2; /* Nền highlight đỏ nhạt HUST */
-  --text-primary: #0f172a; /* Đen Slate dễ đọc */
+  --surface-muted: #fef2f2; /* Soft highlight background */
+  --text-primary: #0f172a; /* Readable dark slate */
   --text-muted: #64748b;
-  --text-secondary: #0d6efd; /* Xanh dương HUST của các link/thông tin phụ */
+  --text-secondary: #0d6efd; /* Secondary blue for links and metadata */
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
   
-  --console-bg: #0f172a; /* Console Obsidian Dark cho Live attendance */
+  --console-bg: #0f172a; /* Dark obsidian console background for Live Attendance */
   --console-card: #1e293b;
   
   --success: #16a34a;
@@ -68,7 +68,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   display: flex;
 }
 
-/* Sidebar dọc thiết kế HUST Premium */
+/* Vertical sidebar navigation */
 .app-sidebar {
   width: 270px;
   background-color: #ffffff;
@@ -83,7 +83,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   box-shadow: 2px 0 8px rgba(0, 0, 0, 0.02);
 }
 
-/* Header Logo Bách Khoa rực rỡ ở đầu Sidebar */
+/* Brand header at top of sidebar */
 .app-sidebar .brand {
   display: flex;
   align-items: center;
@@ -92,7 +92,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   font-family: var(--font-display);
   font-size: 1.15rem;
   font-weight: 700;
-  background-color: var(--primary-hover); /* Màu đỏ sậm HUST */
+  background-color: var(--primary-hover); /* Deep accent red */
   color: #ffffff;
   text-decoration: none;
   height: 64px;
@@ -102,12 +102,12 @@ h1, h2, h3, h4, h5, h6, .font-display {
 }
 
 .brand-mark {
-  color: #f3c108; /* Màu vàng biểu tượng Bách Khoa */
+  color: #f3c108; /* Gold brand emblem */
   font-size: 1.8rem;
   font-weight: 900;
 }
 
-/* Menu dọc */
+/* Vertical menu */
 .main-nav {
   display: flex;
   flex-direction: column;
@@ -140,7 +140,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   color: var(--primary) !important;
   background-color: var(--surface-muted);
   font-weight: 600;
-  border-left: 3px solid var(--primary); /* Gạch dọc màu đỏ */
+  border-left: 3px solid var(--primary); /* Vertical red indicator */
 }
 
 /* Sidebar Footer */
@@ -150,7 +150,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   background-color: var(--surface-hover);
 }
 
-/* Vùng chính bên phải */
+/* Right main content area */
 .app-main-area {
   flex: 1;
   margin-left: 270px;
@@ -160,7 +160,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   background-color: var(--surface);
 }
 
-/* Header nằm ngang ở trên */
+/* Top horizontal header */
 .app-header {
   height: 64px;
   background-color: rgba(255, 255, 255, 0.95);
@@ -192,11 +192,11 @@ h1, h2, h3, h4, h5, h6, .font-display {
   margin: 0 auto;
 }
 
-/* Bento Cards bo góc mượt mà */
+/* Smooth rounded Bento cards */
 .zuzo-card {
   background-color: var(--surface-card);
   border: 1px solid var(--border);
-  border-radius: 8px; /* Bo góc nhẹ 8px theo style HUST */
+  border-radius: 8px; /* Subtle 8px corner radius */
   padding: 1.75rem;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02), 0 4px 12px rgba(0, 0, 0, 0.01);
   margin-bottom: 1.5rem;
@@ -280,7 +280,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   height: 40px;
   border: 1px solid var(--border);
   background-color: var(--surface-card);
-  border-radius: 50px; /* Bo tròn capsule giống HUST style */
+  border-radius: 50px; /* Pill-shaped capsule input */
   padding: 0 1.25rem;
   font-family: var(--font-sans);
   font-size: 0.9rem;
@@ -294,14 +294,14 @@ h1, h2, h3, h4, h5, h6, .font-display {
   box-shadow: 0 0 0 3px rgba(206, 22, 40, 0.1);
 }
 
-/* Buttons Bo Tròn Capsule chuẩn HUST QLDT */
+/* Pill-shaped capsule buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 38px;
   padding: 0 1.5rem;
-  border-radius: 50px; /* Bo capsule giống nút "Hôm nay", "Lịch tháng" */
+  border-radius: 50px; /* Capsule pill radius */
   font-family: var(--font-sans);
   font-size: 0.875rem;
   font-weight: 500;
@@ -355,7 +355,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
   align-items: center;
   height: 22px;
   padding: 0 0.75rem;
-  border-radius: 4px; /* Bo vuông nhẹ đồng bộ bảng HUST */
+  border-radius: 4px; /* Subtle rounded corners for tables */
   font-family: var(--font-sans);
   font-size: 0.75rem;
   font-weight: 600;
@@ -469,6 +469,7 @@ h1, h2, h3, h4, h5, h6, .font-display {
 }
 
 .console-dark .table-container {
+  background-color: var(--console-bg) !important;
   border-color: #334155 !important;
 }
 

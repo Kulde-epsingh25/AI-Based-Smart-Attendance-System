@@ -162,8 +162,8 @@ def finalize_face_registration(person_key, start_index=None):
             stage="preprocess",
             valid_images=valid,
             message=(
-                "Khong co anh hop le sau buoc cat/can chinh khuon mat. "
-                "Hay chup lai voi anh sang tot hon, nhin thang camera va chi co mot nguoi trong khung hinh."
+                "No valid images remained after face cropping/alignment. "
+                "Please retake photos under better lighting, facing the camera directly with only one person in frame."
             ),
         )
 
@@ -173,8 +173,8 @@ def finalize_face_registration(person_key, start_index=None):
             stage="embedding",
             valid_images=valid,
             message=(
-                f"Da xu ly {valid} anh nhung khong trich xuat duoc embedding. "
-                f"Hay chup them anh ro hon hoac kiem tra lai model {EMBEDDING_MODEL_ID}."
+                f"Processed {valid} images, but failed to extract face embeddings. "
+                f"Please capture clearer photos or check model {EMBEDDING_MODEL_ID}."
             ),
         )
 
@@ -182,7 +182,7 @@ def finalize_face_registration(person_key, start_index=None):
         ok=True,
         stage="complete",
         valid_images=valid,
-        message=f"Da dang ky khuon mat thanh cong voi {valid} anh hop le.",
+        message=f"Face enrolled successfully with {valid} valid images.",
     )
 
 

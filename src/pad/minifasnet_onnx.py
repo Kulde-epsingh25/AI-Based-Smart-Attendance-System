@@ -6,10 +6,11 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from app.config import PAD_LIVE_THRESHOLD, PAD_SPOOF_THRESHOLD
+    from app.config import PAD_LIVE_THRESHOLD, PAD_MARGIN_RATIO, PAD_SPOOF_THRESHOLD
 except ImportError:
     PAD_LIVE_THRESHOLD = 0.70
     PAD_SPOOF_THRESHOLD = 0.35
+    PAD_MARGIN_RATIO = 2.7
 
 
 class PADModelUnavailable(RuntimeError):
@@ -40,11 +41,13 @@ class MiniFASNetPAD:
         providers=None,
         input_size=(80, 80),
         session_factory=None,
+        margin_ratio=PAD_MARGIN_RATIO,
     ):
         self.model_path = Path(model_path)
         self.providers = providers or ["CPUExecutionProvider"]
         self.input_size = tuple(input_size)
         self._session_factory = session_factory or _default_session_factory
+        self.margin_ratio = float(margin_ratio)
         self._session = None
         self._input_name = None
 
@@ -59,7 +62,9 @@ class MiniFASNetPAD:
                 raise PADModelUnavailable(f"Cannot load PAD model: {exc}") from exc
         return self._session
 
-    def crop_face(self, frame, face_bbox, margin_ratio=1.2):
+    def crop_face(self, frame, face_bbox, margin_ratio=None):
+        if margin_ratio is None:
+            margin_ratio = self.margin_ratio
         if face_bbox is None or len(face_bbox) != 4:
             raise ValueError("face_bbox must be a tuple/list of 4 coordinates")
 
@@ -136,7 +141,7 @@ class MiniFASNetPAD:
             label=label,
         )
 
-    def predict(self, frame, face_bbox, margin_ratio=1.2, spoof_threshold=PAD_SPOOF_THRESHOLD, live_threshold=PAD_LIVE_THRESHOLD):
+    def predict(self, frame, face_bbox, margin_ratio=None, spoof_threshold=PAD_SPOOF_THRESHOLD, live_threshold=PAD_LIVE_THRESHOLD):
         session = self._ensure_session()
         crop = self.crop_face(frame, face_bbox, margin_ratio)
         tensor = self._preprocess(crop)

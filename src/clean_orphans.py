@@ -50,21 +50,21 @@ def clean_orphans(dry_run=True, max_display=20):
     orphan_keys, db = find_orphan_keys()
 
     if not orphan_keys:
-        print("Không có orphan embedding key nào.")
+        print("No orphan embedding keys found.")
         return 0
 
-    print(f"\nTìm thấy {len(orphan_keys)} orphan embedding keys:")
+    print(f"\nFound {len(orphan_keys)} orphan embedding keys:")
     for i, key in enumerate(sorted(orphan_keys)):
         if i >= max_display:
-            print(f"  ... và {len(orphan_keys) - max_display} keys khác")
+            print(f"  ... and {len(orphan_keys) - max_display} more keys")
             break
         print(f"  - {key}")
 
     if dry_run:
-        print(f"\n[DRY RUN] Không xóa gì. Chạy với --clean để xóa {len(orphan_keys)} keys.")
+        print(f"\n[DRY RUN] Nothing deleted. Run with --clean to delete {len(orphan_keys)} keys.")
         return len(orphan_keys)
 
-    # Xóa orphan keys
+    # Delete orphan keys
     for key in orphan_keys:
         del db[key]
 
@@ -73,9 +73,9 @@ def clean_orphans(dry_run=True, max_display=20):
         print(f"[ERR] Safe embedding save failed: {result['errors']}")
         return 0
 
-    print(f"\n[BACKUP] Đã backup db.pkl tại: {result['backup_path']}")
+    print(f"\n[BACKUP] Backed up db.pkl at: {result['backup_path']}")
 
-    print(f"[OK] Đã xóa {len(orphan_keys)} orphan keys. db.pkl còn {identity_count(db)} entries.")
+    print(f"[OK] Deleted {len(orphan_keys)} orphan keys. db.pkl now has {identity_count(db)} entries.")
     write_audit_log(
         "embedding.orphans_cleaned",
         entity_type="face_db",
@@ -87,18 +87,18 @@ def clean_orphans(dry_run=True, max_display=20):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Tìm và dọn orphan embedding keys không liên kết với student nào."
+        description="Find and clean orphan embedding keys not linked to any student."
     )
     parser.add_argument(
         "--clean",
         action="store_true",
-        help="Thực sự xóa orphan keys (mặc định chỉ dry-run).",
+        help="Actually delete orphan keys (default is dry-run only).",
     )
     parser.add_argument(
         "--max-display",
         type=int,
         default=20,
-        help="Số lượng key hiển thị tối đa (mặc định 20).",
+        help="Maximum number of keys to display (default: 20).",
     )
     args = parser.parse_args()
     clean_orphans(dry_run=not args.clean, max_display=args.max_display)

@@ -1,74 +1,53 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
-
-export interface User {
-  id: number;
-  username: string;
-  role: string;
-}
-
-export interface ClassItem {
-  id: number;
-  class_name: string;
-  created_at: string;
-}
-
-interface AppContextType {
-  user: User | null;
-  token: string | null;
-  permissions: string[];
-  selectedClassId: number | null;
-  classes: ClassItem[];
-  isLoadingClasses: boolean;
-  login: (username: string, password: string) => Promise<void>;
-  logout: () => void;
-  setSelectedClassId: (classId: number | null) => void;
-  fetchClasses: () => Promise<void>;
-  fetchWithAuth: (endpoint: string, options?: RequestInit) => Promise<any>;
-}
-
-const AppContext = createContext<AppContextType | undefined>(undefined);
+import React, { useState, useEffect, useCallback } from 'react';
+import { AppContext, type ClassItem, type User } from './useApp';
 
 const API_BASE_URL = 'http://127.0.0.1:8000';
 
+const readJsonStorage = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [permissions, setPermissions] = useState<string[]>([]);
-  const [selectedClassId, setSelectedClassIdState] = useState<number | null>(null);
+  const [user, setUser] = useState<User | null>(() => readJsonStorage<User | null>('user', null));
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'));
+  const [permissions, setPermissions] = useState<string[]>(() => readJsonStorage<string[]>('permissions', []));
+  const [selectedClassId, setSelectedClassIdState] = useState<number | null>(() => {
+    const saved = localStorage.getItem('selectedClassId');
+    return saved ? Number(saved) : null;
+  });
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [isLoadingClasses, setIsLoadingClasses] = useState(false);
 
-  // Phục hồi session khi tải trang
-  useEffect(() => {
-    const savedToken = localStorage.getItem('token');
-    const savedUser = localStorage.getItem('user');
-    const savedPermissions = localStorage.getItem('permissions');
-    const savedClassId = localStorage.getItem('selectedClassId');
-
-    if (savedToken && savedUser && savedPermissions) {
-      setToken(savedToken);
-      setUser(JSON.parse(savedUser));
-      setPermissions(JSON.parse(savedPermissions));
-      if (savedClassId) {
-        setSelectedClassIdState(Number(savedClassId));
-      }
-    }
-  }, []);
-
-  // Lưu selected class id vào localStorage
-  const setSelectedClassId = (classId: number | null) => {
+  const setSelectedClassId = useCallback((classId: number | null) => {
     setSelectedClassIdState(classId);
     if (classId) {
       localStorage.setItem('selectedClassId', String(classId));
     } else {
       localStorage.removeItem('selectedClassId');
     }
-  };
+  }, []);
 
-  const fetchWithAuth = async (endpoint: string, options: RequestInit = {}) => {
+  const logout = useCallback(() => {
+    setUser(null);
+    setToken(null);
+    setPermissions([]);
+    setClasses([]);
+    setSelectedClassId(null);
+    localStorage.clear();
+  }, [setSelectedClassId]);
+
+  const fetchWithAuth = useCallback(async <T = Record<string, unknown>>(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<T> => {
     const activeToken = token || localStorage.getItem('token');
     if (!activeToken) {
-      throw new Error('Chưa đăng nhập.');
+      throw new Error('Not signed in.');
     }
 
     const headers = {
@@ -84,41 +63,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (response.status === 401) {
       logout();
-      throw new Error('Phiên đăng nhập đã hết hạn.');
+      throw new Error('Your session has expired. Please sign in again.');
     }
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || 'Lỗi kết nối máy chủ API.');
+      throw new Error((errData as { detail?: string }).detail || 'Failed to connect to the API server.');
     }
 
-    // Nếu endpoint xuất CSV hoặc file, trả về trực tiếp blob/response thay vì JSON
     if (endpoint.includes('/export.csv') || endpoint.includes('/template.csv')) {
-      return response;
+      return response as unknown as T;
     }
 
-    return response.json();
-  };
+    return (await response.json()) as T;
+  }, [token, logout]);
 
-  const fetchClasses = async () => {
+  const fetchClasses = useCallback(async () => {
+    if (user?.role === 'student') {
+      return;
+    }
     setIsLoadingClasses(true);
     try {
-      const data = await fetchWithAuth('/api/classes');
+      const data = await fetchWithAuth<{ classes: ClassItem[] }>('/api/classes');
       setClasses(data.classes);
-      
-      // Nếu chưa chọn lớp nào mà danh sách có lớp, chọn lớp đầu tiên
+
       const savedClassId = localStorage.getItem('selectedClassId');
       if (!savedClassId && data.classes.length > 0) {
         setSelectedClassId(data.classes[0].id);
       }
     } catch (err) {
-      console.error('Lỗi tải danh sách lớp:', err);
+      console.error('Failed to load classes:', err);
     } finally {
       setIsLoadingClasses(false);
     }
-  };
+  }, [user?.role, fetchWithAuth, setSelectedClassId]);
 
-  const login = async (username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string) => {
     const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: {
@@ -129,10 +109,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || 'Thông tin đăng nhập không hợp lệ.');
+      throw new Error((errData as { detail?: string }).detail || 'Invalid username or password.');
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as { token: string; user: User; permissions: string[] };
     setToken(data.token);
     setUser(data.user);
     setPermissions(data.permissions);
@@ -140,21 +120,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('token', data.token);
     localStorage.setItem('user', JSON.stringify(data.user));
     localStorage.setItem('permissions', JSON.stringify(data.permissions));
-  };
-
-  const logout = () => {
-    setUser(null);
-    setToken(null);
-    setPermissions([]);
-    setSelectedClassId(null);
-    localStorage.clear();
-  };
+    return data.user;
+  }, []);
 
   useEffect(() => {
-    if (token) {
-      fetchClasses();
-    }
-  }, [token]);
+    if (!token || user?.role === 'student') return;
+    let active = true;
+    const load = async () => {
+      try {
+        const data = await fetchWithAuth<{ classes: ClassItem[] }>('/api/classes');
+        if (!active) return;
+        setClasses(data.classes);
+        const savedClassId = localStorage.getItem('selectedClassId');
+        if (!savedClassId && data.classes.length > 0) {
+          setSelectedClassId(data.classes[0].id);
+        }
+      } catch (err) {
+        console.error('Failed to load classes:', err);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [token, user?.role, fetchWithAuth, setSelectedClassId]);
 
   return (
     <AppContext.Provider value={{
@@ -173,12 +162,4 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {children}
     </AppContext.Provider>
   );
-};
-
-export const useApp = () => {
-  const context = useContext(AppContext);
-  if (context === undefined) {
-    throw new Error('useApp phải được sử dụng bên trong AppProvider');
-  }
-  return context;
 };

@@ -73,18 +73,18 @@ def render_capture_ui(frame_placeholder):
         capture_running = True
 
     st.info(
-        f"Camera dang ky dang chay bang cua so OpenCV native. "
-        f"Bam SPACE trong cua so camera de luu anh dat chat luong, Q/ESC de dong. "
-        f"Can toi thieu {MIN_CAPTURE_IMAGES} anh hop le, khuyen nghi {RECOMMENDED_CAPTURE_IMAGES} anh."
+        f"Enrollment camera is running in a native OpenCV window. "
+        f"Press SPACE in the camera window to capture quality frames, or Q/ESC to close. "
+        f"At least {MIN_CAPTURE_IMAGES} valid images are required ({RECOMMENDED_CAPTURE_IMAGES} recommended)."
     )
 
     frame_placeholder.markdown(
         f"""
         <div class="zuzo-card" style="min-height:220px;display:flex;align-items:center;justify-content:center;">
             <div style="text-align:center;color:var(--on-surface-variant);font-weight:600;">
-                Camera dang ky native {'dang chay' if capture_running else 'da dong'}.<br/>
-                Dang chup: {person_key}<br/>
-                Anh moi hop le: {valid_count}
+                Native enrollment camera {'is running' if capture_running else 'is closed'}.<br/>
+                Capturing: {person_key}<br/>
+                New valid images: {valid_count}
             </div>
         </div>
         """,
@@ -92,7 +92,7 @@ def render_capture_ui(frame_placeholder):
     )
 
     if not capture_running:
-        if st.button("Mo lai camera dang ky", key="btn_restart_native_capture", use_container_width=True):
+        if st.button("Reopen Enrollment Camera", key="btn_restart_native_capture", use_container_width=True):
             start_native_capture_session(
                 st.session_state,
                 camera_index=int(st.session_state.get("cam_source", 0)),
@@ -102,14 +102,14 @@ def render_capture_ui(frame_placeholder):
             )
             st.rerun()
             
-    if st.button("Hoan tat & Luu", key="btn_finish_cap", use_container_width=True):
+    if st.button("Complete & Save", key="btn_finish_cap", use_container_width=True):
         current_count = get_existing_count(person_key)
         new_valid_count = current_count - st.session_state.capture_start_count
         if not can_finalize_capture(new_valid_count):
-            st.warning(f"Can it nhat {MIN_CAPTURE_IMAGES} anh hop le. Hien moi co {new_valid_count}.")
+            st.warning(f"At least {MIN_CAPTURE_IMAGES} valid images are required (currently {new_valid_count}).")
         elif current_count > 0:
             stop_native_capture_session(st.session_state)
-            with st.spinner("Dang trich xuat du lieu..."):
+            with st.spinner("Extracting face embeddings..."):
                 result = finalize_face_registration(
                     person_key,
                     start_index=st.session_state.capture_start_count,
@@ -128,10 +128,10 @@ def render_face_registration_tab(student_service: StudentService, user_role, def
     """Renders the face registration tab where users can add faces to student profiles."""
     if not st.session_state.get("capture_mode"):
         add_mode = st.radio(
-            "Cach them", ["Tu UNKNOWN", "Nhap ten moi/cu"],
+            "Enrollment Mode", ["From Class Roster", "Manual Entry"],
             horizontal=True, key="add_mode", label_visibility="collapsed"
         )
-        if add_mode == "Tu UNKNOWN":
+        if add_mode == "From Class Roster":
             students_df = student_service.get_all_students()
             unknown_students = students_df[students_df["db_key"].isna()]
             if not unknown_students.empty:
@@ -139,14 +139,14 @@ def render_face_registration_tab(student_service: StudentService, user_role, def
                     f"{row['mssv']} - {row['full_name']}": row
                     for _, row in unknown_students.iterrows()
                 }
-                selected = st.selectbox("Chon SV", list(options.keys()), key="unknown_sv")
+                selected = st.selectbox("Select Student", list(options.keys()), key="unknown_sv")
                 student_row = options[selected]
                 suggested_key = student_row["full_name"].replace(" ", "_")
                 db_key = st.text_input("DB key", value=suggested_key, key="db_key_input")
                 
-                if st.button("Bat dau chup", key="btn_capture_unknown", use_container_width=True):
+                if st.button("Start Capture", key="btn_capture_unknown", use_container_width=True):
                     if not can_perform(user_role, "face.register"):
-                        st.warning("Vai tro hien tai khong co quyen dang ky khuon mat.")
+                        st.warning("Your current role does not have permission to register faces.")
                         return
                         
                     if db_key.strip():
@@ -154,12 +154,12 @@ def render_face_registration_tab(student_service: StudentService, user_role, def
                         _begin_capture(db_key.strip())
                         st.rerun()
             else:
-                st.caption("Khong co SV UNKNOWN.")
+                st.caption("No unenrolled students found.")
         else:
-            new_key = st.text_input("Ten (dung _)", placeholder="VD: Nguyen_Van_A", key="new_key")
-            if st.button("Bat dau chup", key="btn_capture_new", use_container_width=True):
+            new_key = st.text_input("Face Key (use _)", placeholder="e.g., John_Doe", key="new_key")
+            if st.button("Start Capture", key="btn_capture_new", use_container_width=True):
                 if not can_perform(user_role, "face.register"):
-                    st.warning("Vai tro hien tai khong co quyen dang ky khuon mat.")
+                    st.warning("Your current role does not have permission to register faces.")
                     return
                     
                 person_key = new_key.strip()
@@ -178,15 +178,15 @@ def render_face_registration_tab(student_service: StudentService, user_role, def
     else:
         current_count = get_existing_count(st.session_state.capture_person_key)
         st.session_state.captured_count = current_count
-        st.warning(f"Dang chup: {st.session_state.capture_person_key}")
-        st.caption(f"Da chup: {current_count} anh")
+        st.warning(f"Capturing: {st.session_state.capture_person_key}")
+        st.caption(f"Captured: {current_count} images")
         valid_count = current_count - st.session_state.capture_start_count
         st.caption(capture_progress_text(valid_count))
-        st.caption(f"Bi tu choi: {st.session_state.capture_rejected_count}")
+        st.caption(f"Rejected: {st.session_state.capture_rejected_count}")
         if st.session_state.get("last_quality_message"):
             st.caption(st.session_state.last_quality_message)
             
-        if st.button("Huy", key="btn_cancel_capture", use_container_width=True):
+        if st.button("Cancel", key="btn_cancel_capture", use_container_width=True):
             stop_native_capture_session(st.session_state)
             clear_person_data(st.session_state.capture_person_key)
             _reset_capture_state()

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp, getErrorMessage } from '../context/useApp';
 import { KeyRound, User, Lock, AlertCircle } from 'lucide-react';
 
 export const Login: React.FC = () => {
@@ -17,10 +17,10 @@ export const Login: React.FC = () => {
     setIsLoading(true);
 
     try {
-      await login(username, password);
-      navigate('/dashboard');
-    } catch (err: any) {
-      setError(err.message || 'Lỗi đăng nhập không mong muốn.');
+      const loggedInUser = await login(username, password);
+      navigate(loggedInUser.role === 'student' ? '/student' : '/dashboard');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'An unexpected login error occurred.'));
     } finally {
       setIsLoading(false);
     }
@@ -28,7 +28,7 @@ export const Login: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f8fafc' }}>
-      {/* Cột trái (Thương hiệu - Phong cách HUST Academic Premium) */}
+      {/* Left Column (Branding) */}
       <div
         style={{
           flex: 1,
@@ -36,14 +36,14 @@ export const Login: React.FC = () => {
           flexDirection: 'column',
           justifyContent: 'center',
           padding: '5rem',
-          backgroundColor: '#0a0f1d', /* Dark navy sâu thẳm */
+          backgroundColor: '#0a0f1d', /* Deep dark navy */
           color: '#ffffff',
           position: 'relative',
           overflow: 'hidden'
         }}
       >
         <div style={{ position: 'relative', zIndex: 2 }}>
-          {/* Logo HUST Cách Điệu */}
+          {/* Brand Logo */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '2.5rem' }}>
             <span style={{ 
               color: 'var(--text-inverse)', 
@@ -60,7 +60,7 @@ export const Login: React.FC = () => {
               color: '#ffffff',
               borderLeft: '2px solid #ce1628',
               paddingLeft: '0.75rem'
-            }}>ZUZONKT ATTENDANCE</span>
+            }}>SMART ATTENDANCE</span>
           </div>
 
           <h1 style={{ 
@@ -76,7 +76,7 @@ export const Login: React.FC = () => {
             Smart Attendance Management System
           </h1>
           <p style={{ fontSize: '1rem', color: '#94a3b8', maxWidth: '500px', fontWeight: 400, lineHeight: 1.6 }}>
-            Hệ thống quản lý điểm danh thông minh tích hợp nhận diện khuôn mặt và công nghệ chống giả mạo tiên tiến (Passive Liveness Detection) dành cho trường đại học.
+            AI-powered classroom attendance system combining face recognition and passive anti-spoofing (Liveness Detection) for academic institutions.
           </p>
         </div>
         
@@ -109,7 +109,7 @@ export const Login: React.FC = () => {
         />
       </div>
 
-      {/* Cột phải (Form đăng nhập) */}
+      {/* Right Column (Login Form) */}
       <div
         style={{
           width: '540px',
@@ -123,13 +123,13 @@ export const Login: React.FC = () => {
       >
         <div style={{ marginBottom: '2.5rem' }}>
           <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--primary)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-            Xác thực người dùng
+            User Authentication
           </span>
           <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', fontWeight: 600, marginTop: '0.35rem', color: '#0f172a' }}>
-            Chào mừng trở lại
+            Welcome Back
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginTop: '0.25rem' }}>
-            Nhập tài khoản Admin hoặc Giáo viên của bạn để tiếp tục.
+            Faculty/Admin: use your staff account. Students: use your Roll No. as both Username and initial Password.
           </p>
         </div>
 
@@ -155,7 +155,7 @@ export const Login: React.FC = () => {
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label className="form-label">Tên đăng nhập</label>
+            <label className="form-label">Username or Roll No.</label>
             <div style={{ position: 'relative' }}>
               <User
                 size={18}
@@ -173,7 +173,7 @@ export const Login: React.FC = () => {
                 style={{ paddingLeft: '42px' }}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="teacher hoặc admin"
+                placeholder="teacher, admin, or Roll No. (e.g. 12311087)"
                 required
                 disabled={isLoading}
               />
@@ -181,7 +181,7 @@ export const Login: React.FC = () => {
           </div>
 
           <div className="form-group" style={{ marginBottom: '2.5rem' }}>
-            <label className="form-label">Mật khẩu</label>
+            <label className="form-label">Password</label>
             <div style={{ position: 'relative' }}>
               <Lock
                 size={18}
@@ -199,7 +199,7 @@ export const Login: React.FC = () => {
                 style={{ paddingLeft: '42px' }}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Nhập mật khẩu"
+                placeholder="Enter password"
                 required
                 disabled={isLoading}
               />
@@ -218,7 +218,7 @@ export const Login: React.FC = () => {
             disabled={isLoading}
           >
             <KeyRound size={18} />
-            {isLoading ? 'Đang đăng nhập...' : 'Đăng nhập'}
+            {isLoading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
       </div>

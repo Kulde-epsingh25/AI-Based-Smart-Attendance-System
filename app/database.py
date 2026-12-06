@@ -97,8 +97,7 @@ def init_db():
             date TEXT,
             timestamp TEXT,
             confidence REAL,
-            status TEXT,
-            UNIQUE(student_db_key, class_id, date)
+            status TEXT
         )
     ''')
 
@@ -126,7 +125,6 @@ def init_db():
             deadline_hour INTEGER,
             deadline_minute INTEGER,
             created_at TEXT,
-            UNIQUE(class_id, session_date, session_name),
             FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
         )
     ''')
@@ -159,9 +157,213 @@ def init_db():
         )
     ''')
 
+    _ensure_column(c, "users", "student_id", "INTEGER")
+    _ensure_column(c, "students", "joining_date", "TEXT")
+    _ensure_column(c, "attendance_sessions", "subject_id", "INTEGER")
     _ensure_column(c, "attendance", "session_id", "INTEGER")
     _ensure_column(c, "attendance", "student_id", "INTEGER")
     _ensure_column(c, "attendance", "review_reason", "TEXT")
+    _ensure_column(c, "attendance", "subject_id", "INTEGER")
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS subjects (
+            id INTEGER PRIMARY KEY,
+            class_id INTEGER NOT NULL,
+            subject_name TEXT NOT NULL,
+            subject_code TEXT,
+            teacher_name TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(class_id, subject_name),
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS calendar_events (
+            id INTEGER PRIMARY KEY,
+            event_date TEXT NOT NULL,
+            title TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            class_id INTEGER DEFAULT NULL,
+            description TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+        )
+    ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS leave_applications (
+            id INTEGER PRIMARY KEY,
+            student_id INTEGER NOT NULL,
+            class_id INTEGER DEFAULT NULL,
+            subject_id INTEGER DEFAULT NULL,
+            leave_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            attachment_path TEXT,
+            attachment_name TEXT,
+            attachment_mime TEXT,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            reviewer_username TEXT,
+            reviewer_note TEXT,
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+            FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE SET NULL,
+            FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
+        )
+    ''')
+
+    # Rebuild legacy attendance table if it enforces class+date uniqueness without subject_id
+    att_sql_row = c.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='attendance'"
+    ).fetchone()
+    if att_sql_row and att_sql_row[0] and "UNIQUE(student_db_key, class_id, date)" in att_sql_row[0]:
+        c.execute("PRAGMA legacy_alter_table = ON")
+        c.execute("ALTER TABLE attendance RENAME TO attendance_legacy_mig")
+        c.execute('''
+            CREATE TABLE attendance (
+                id INTEGER PRIMARY KEY,
+                student_db_key TEXT,
+                class_id INTEGER,
+                date TEXT,
+                timestamp TEXT,
+                confidence REAL,
+                status TEXT,
+                session_id INTEGER,
+                student_id INTEGER,
+                review_reason TEXT,
+                subject_id INTEGER
+            )
+        ''')
+        c.execute('''
+            INSERT INTO attendance (
+                id, student_db_key, class_id, date, timestamp,
+                confidence, status, session_id, student_id, review_reason, subject_id
+            )
+            SELECT
+                id, student_db_key, class_id, date, timestamp,
+                confidence, status, session_id, student_id, review_reason, subject_id
+            FROM attendance_legacy_mig
+        ''')
+        c.execute("DROP TABLE attendance_legacy_mig")
+        c.execute("PRAGMA legacy_alter_table = OFF")
+
+    c.execute('''
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_unique_subject
+        ON attendance(student_db_key, class_id, COALESCE(subject_id, 0), date)
+    ''')
+
+    # Rebuild legacy attendance_sessions table if it blocks multiple subjects on the same date
+    sess_sql_row = c.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='attendance_sessions'"
+    ).fetchone()
+    if sess_sql_row and sess_sql_row[0] and "UNIQUE(class_id, session_date, session_name)" in sess_sql_row[0]:
+        c.execute("PRAGMA legacy_alter_table = ON")
+        c.execute("ALTER TABLE attendance_sessions RENAME TO attendance_sessions_legacy_mig")
+        c.execute('''
+            CREATE TABLE attendance_sessions (
+                id INTEGER PRIMARY KEY,
+                class_id INTEGER,
+                session_date TEXT,
+                session_name TEXT,
+                start_time TEXT,
+                end_time TEXT,
+                deadline_hour INTEGER,
+                deadline_minute INTEGER,
+                created_at TEXT,
+                subject_id INTEGER,
+                FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+            )
+        ''')
+        c.execute('''
+            INSERT INTO attendance_sessions (
+                id, class_id, session_date, session_name, start_time,
+                end_time, deadline_hour, deadline_minute, created_at, subject_id
+            )
+            SELECT
+                id, class_id, session_date, session_name, start_time,
+                end_time, deadline_hour, deadline_minute, created_at, subject_id
+            FROM attendance_sessions_legacy_mig
+        ''')
+        c.execute("DROP TABLE attendance_sessions_legacy_mig")
+        c.execute("PRAGMA legacy_alter_table = OFF")
+
+    c.execute('''
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_sessions_unique_subject
+        ON attendance_sessions(class_id, COALESCE(subject_id, 0), session_date, session_name)
+    ''')
+
+    # Self-heal recognition_events FK reference if an earlier migration renamed attendance_sessions without legacy_alter_table
+    rec_sql_row = c.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='recognition_events'"
+    ).fetchone()
+    if rec_sql_row and rec_sql_row[0] and "attendance_sessions_legacy_mig" in rec_sql_row[0]:
+        c.execute("PRAGMA legacy_alter_table = ON")
+        c.execute("ALTER TABLE recognition_events RENAME TO recognition_events_repair")
+        c.execute('''
+            CREATE TABLE recognition_events (
+                id INTEGER PRIMARY KEY,
+                class_id INTEGER,
+                session_id INTEGER,
+                student_db_key TEXT,
+                decision TEXT,
+                confidence REAL,
+                distance REAL,
+                gap REAL,
+                created_at TEXT,
+                liveness_score REAL,
+                liveness_label TEXT,
+                attack_type TEXT,
+                liveness_reasons TEXT,
+                recognition_score REAL,
+                live_score REAL,
+                print_score REAL,
+                replay_score REAL,
+                spoof_score REAL,
+                attendance_logged INTEGER DEFAULT 0,
+                FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY (session_id) REFERENCES attendance_sessions(id) ON DELETE SET NULL
+            )
+        ''')
+        c.execute('''
+            INSERT INTO recognition_events (
+                id, class_id, session_id, student_db_key, decision,
+                confidence, distance, gap, created_at,
+                liveness_score, liveness_label, attack_type, liveness_reasons,
+                recognition_score, live_score, print_score, replay_score, spoof_score, attendance_logged
+            )
+            SELECT
+                id, class_id, session_id, student_db_key, decision,
+                confidence, distance, gap, created_at,
+                liveness_score, liveness_label, attack_type, liveness_reasons,
+                recognition_score, live_score, print_score, replay_score, spoof_score, attendance_logged
+            FROM recognition_events_repair
+        ''')
+        c.execute("DROP TABLE recognition_events_repair")
+        c.execute("PRAGMA legacy_alter_table = OFF")
+
+    # Backfill joining_date for any student without one
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    c.execute(
+        """
+        UPDATE students
+        SET joining_date = COALESCE(
+            (
+                SELECT MIN(date) FROM attendance
+                WHERE student_id = students.id
+                   OR (students.db_key IS NOT NULL AND TRIM(students.db_key) != '' AND student_db_key = students.db_key)
+            ),
+            ?
+        )
+        WHERE joining_date IS NULL OR TRIM(joining_date) = ''
+        """,
+        (today_iso,),
+    )
     _ensure_column(c, "audit_logs", "actor_user_id", "INTEGER")
     _ensure_column(c, "audit_logs", "actor_username", "TEXT")
     _ensure_column(c, "audit_logs", "target", "TEXT")
@@ -182,13 +384,15 @@ def init_db():
 
     conn.commit()
     _sync_face_identities(conn)
+    has_classes = conn.execute("SELECT COUNT(*) FROM classes").fetchone()[0] > 0
     conn.close()
 
-    try:
-        class_id = ensure_default_class()
-        ensure_default_roster(class_id)
-    except Exception as e:
-        print(f"Error seeding default demo data: {e}")
+    if not has_classes:
+        try:
+            class_id = ensure_default_class()
+            ensure_default_roster(class_id)
+        except Exception as e:
+            print(f"Error seeding default demo data: {e}")
 
 
 def _ensure_column(cursor, table_name, column_name, column_type):
@@ -321,6 +525,7 @@ def get_or_create_attendance_session(
     deadline_hour=8,
     deadline_minute=0,
     session_name="Default",
+    subject_id=None,
 ):
     conn = get_connection()
     c = conn.cursor()
@@ -328,9 +533,10 @@ def get_or_create_attendance_session(
     c.execute(
         """
         SELECT id FROM attendance_sessions
-        WHERE class_id=? AND session_date=? AND session_name=?
+        WHERE class_id=? AND COALESCE(subject_id, 0)=COALESCE(?, 0)
+          AND session_date=? AND session_name=?
         """,
-        (class_id, today, session_name),
+        (class_id, subject_id, today, session_name),
     )
     row = c.fetchone()
     if row:
@@ -340,13 +546,14 @@ def get_or_create_attendance_session(
     c.execute(
         """
         INSERT INTO attendance_sessions (
-            class_id, session_date, session_name, start_time,
+            class_id, subject_id, session_date, session_name, start_time,
             deadline_hour, deadline_minute, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             class_id,
+            subject_id,
             today,
             session_name,
             datetime.now().isoformat(),
@@ -475,8 +682,8 @@ def _next_demo_mssv(cursor):
         idx += 1
 
 
-def ensure_student_in_class(class_id, full_name, db_key, mssv=None):
-    """Create/link a demo student and attach it to the selected class."""
+def ensure_student_in_class(class_id, full_name, db_key, mssv=None, joining_date=None):
+    """Create/link a student and attach it to the selected class."""
     full_name = str(full_name).strip()
     db_key = str(db_key).strip()
     if not full_name or not db_key:
@@ -485,24 +692,32 @@ def ensure_student_in_class(class_id, full_name, db_key, mssv=None):
     backup_sqlite_db(DB_PATH)
     conn = get_connection()
     c = conn.cursor()
+    effective_joining_date = (
+        str(joining_date).strip() if joining_date and str(joining_date).strip() else datetime.now().strftime("%Y-%m-%d")
+    )
 
-    c.execute("SELECT id, mssv FROM students WHERE db_key=?", (db_key,))
+    c.execute("SELECT id, mssv, joining_date FROM students WHERE db_key=?", (db_key,))
     row = c.fetchone()
     if row:
         student_id = row[0]
         c.execute("UPDATE students SET full_name=? WHERE id=?", (full_name, student_id))
+        if joining_date and str(joining_date).strip():
+            c.execute("UPDATE students SET joining_date=? WHERE id=?", (effective_joining_date, student_id))
+        elif not row[2]:
+            c.execute("UPDATE students SET joining_date=? WHERE id=?", (effective_joining_date, student_id))
     else:
         if not mssv:
             mssv = _next_demo_mssv(c)
         c.execute(
             """
-            INSERT INTO students (mssv, full_name, db_key)
-            VALUES (?, ?, ?)
+            INSERT INTO students (mssv, full_name, db_key, joining_date)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(mssv) DO UPDATE SET
                 full_name = EXCLUDED.full_name,
-                db_key = EXCLUDED.db_key
+                db_key = EXCLUDED.db_key,
+                joining_date = COALESCE(students.joining_date, EXCLUDED.joining_date)
             """,
-            (mssv, full_name, db_key),
+            (mssv, full_name, db_key, effective_joining_date),
         )
         c.execute("SELECT id FROM students WHERE mssv=?", (mssv,))
         student_id = c.fetchone()[0]
@@ -522,6 +737,8 @@ def delete_class(class_id):
     conn = get_connection()
     c = conn.cursor()
     c.execute("DELETE FROM class_students WHERE class_id=?", (class_id,))
+    c.execute("DELETE FROM subjects WHERE class_id=?", (class_id,))
+    c.execute("DELETE FROM calendar_events WHERE class_id=?", (class_id,))
     c.execute("DELETE FROM attendance WHERE class_id=?", (class_id,))
     c.execute("DELETE FROM classes WHERE id=?", (class_id,))
     conn.commit()
@@ -549,10 +766,13 @@ def upload_roster(class_id, df, existing_faces=None):
     added = 0
     skipped = 0
 
+    today_str = datetime.now().strftime("%Y-%m-%d")
     for _, row in df.iterrows():
         mssv = str(row.get("MSSV", "")).strip()
-        # Fallback to 'Họ và Tên' in case they still use the old template
-        full_name = str(row.get("FullName", row.get("Họ và Tên", ""))).strip()
+        # Fallback to 'Full Name' in case an older template is used
+        full_name = str(row.get("FullName", row.get("Full Name", ""))).strip()
+        raw_join = str(row.get("JoiningDate", row.get("joining_date", "")) or "").strip()
+        join_val = raw_join if raw_join and raw_join.lower() != "nan" else today_str
 
         if not mssv or not full_name:
             skipped += 1
@@ -563,10 +783,12 @@ def upload_roster(class_id, df, existing_faces=None):
 
         # Insert or update student (to allow correcting names in roster)
         c.execute("""
-            INSERT INTO students (mssv, full_name, db_key) 
-            VALUES (?, ?, ?)
-            ON CONFLICT(mssv) DO UPDATE SET full_name = EXCLUDED.full_name
-        """, (mssv, full_name, db_key_to_set))
+            INSERT INTO students (mssv, full_name, db_key, joining_date)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(mssv) DO UPDATE SET
+                full_name = EXCLUDED.full_name,
+                joining_date = COALESCE(students.joining_date, EXCLUDED.joining_date)
+        """, (mssv, full_name, db_key_to_set, join_val))
         
         # If we successfully found a key (e.g. from existing face data), 
         # ensure it's linked
@@ -596,14 +818,14 @@ def upload_roster(class_id, df, existing_faces=None):
 
 def validate_roster_dataframe(df):
     required_id = "MSSV"
-    name_options = {"FullName", "Họ và Tên"}
+    name_options = {"FullName", "Full Name"}
     columns = set(df.columns)
     if required_id not in columns:
-        return False, "Roster thiếu cột MSSV."
+        return False, "Roster is missing required 'MSSV' column."
     if not columns.intersection(name_options):
-        return False, "Roster thiếu cột FullName hoặc Họ và Tên."
+        return False, "Roster is missing required 'FullName' or 'Full Name' column."
     if df.empty:
-        return False, "Roster không có sinh viên."
+        return False, "Roster contains no students."
     return True, "OK"
 
 
@@ -611,7 +833,7 @@ def get_class_roster(class_id):
     """Get all students in a class."""
     conn = get_connection()
     query = '''
-        SELECT s.mssv, s.full_name, s.db_key
+        SELECT s.id, s.mssv, s.full_name, s.db_key, s.joining_date
         FROM students s
         JOIN class_students cs ON s.id = cs.student_id
         WHERE cs.class_id = ?
@@ -681,8 +903,8 @@ def get_student_by_db_key(db_key):
 
 # --------------- Attendance ---------------
 
-def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minute=0):
-    """Log attendance for a student. Only once per class per day.
+def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minute=0, subject_id=None):
+    """Log attendance for a student. Only once per class/subject per day.
     Returns (logged: bool, status: str).
     """
     conn = get_connection()
@@ -692,17 +914,20 @@ def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minut
     today = now.strftime("%Y-%m-%d")
 
     session_id = get_or_create_attendance_session(
-        class_id, deadline_hour, deadline_minute
+        class_id, deadline_hour, deadline_minute, subject_id=subject_id
     )
 
     c.execute("SELECT id FROM students WHERE db_key=?", (db_key,))
     student_row = c.fetchone()
     student_id = student_row[0] if student_row else None
 
-    # Check if already attended today for this class. The legacy uniqueness
-    # constraint is still date-based for backward compatibility.
-    c.execute("SELECT id FROM attendance WHERE student_db_key=? AND class_id=? AND date=?",
-              (db_key, class_id, today))
+    c.execute(
+        """
+        SELECT id FROM attendance
+        WHERE student_db_key=? AND class_id=? AND COALESCE(subject_id, 0)=COALESCE(?, 0) AND date=?
+        """,
+        (db_key, class_id, subject_id, today),
+    )
     if c.fetchone() is not None:
         conn.close()
         return False, None  # Already attended
@@ -715,14 +940,15 @@ def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minut
     c.execute(
         """
         INSERT INTO attendance (
-            student_db_key, class_id, date, timestamp, confidence,
+            student_db_key, class_id, subject_id, date, timestamp, confidence,
             status, session_id, student_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             db_key,
             class_id,
+            subject_id,
             today,
             now.isoformat(),
             confidence,
@@ -737,7 +963,7 @@ def log_attendance(db_key, class_id, confidence, deadline_hour=8, deadline_minut
         "attendance.logged",
         entity_type="attendance",
         entity_id=db_key,
-        details=f"class_id={class_id};session_id={session_id};confidence={confidence}",
+        details=f"class_id={class_id};subject_id={subject_id};session_id={session_id};confidence={confidence}",
     )
     return True, status
 
@@ -858,21 +1084,26 @@ def get_recent_audit_logs(limit=20):
     return df
 
 
-def get_attended_today_for_class(class_id):
-    """Get set of db_keys that already attended today for a class."""
+def get_attended_today_for_class(class_id, subject_id=None):
+    """Get set of db_keys that already attended today for a class/subject."""
     conn = get_connection()
     c = conn.cursor()
     today = datetime.now().strftime("%Y-%m-%d")
-    c.execute("SELECT student_db_key FROM attendance WHERE class_id=? AND date=?",
-              (class_id, today))
+    c.execute(
+        """
+        SELECT student_db_key FROM attendance
+        WHERE class_id=? AND COALESCE(subject_id, 0)=COALESCE(?, 0) AND date=?
+        """,
+        (class_id, subject_id, today),
+    )
     attended = {row[0] for row in c.fetchall()}
     conn.close()
     return attended
 
 
-def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0):
-    """Get full class roster with attendance status.
-    Returns DataFrame with: MSSV, Họ và Tên, Thời Gian, Trạng Thái
+def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0, subject_id=None):
+    """Get full class roster with attendance status for a class/subject.
+    Returns DataFrame with: MSSV, Full Name, Time, Status
     """
     conn = get_connection()
     today = datetime.now().strftime("%Y-%m-%d")
@@ -880,7 +1111,7 @@ def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0):
     query = '''
         SELECT
             s.mssv AS "MSSV",
-            s.full_name AS "Họ và Tên",
+            s.full_name AS "Full Name",
             s.db_key,
             a.timestamp,
             a.status
@@ -888,11 +1119,12 @@ def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0):
         JOIN class_students cs ON s.id = cs.student_id
         LEFT JOIN attendance a ON a.student_db_key = s.db_key
                                 AND a.class_id = ?
+                                AND COALESCE(a.subject_id, 0) = COALESCE(?, 0)
                                 AND a.date = ?
         WHERE cs.class_id = ?
         ORDER BY s.full_name
     '''
-    df = pd.read_sql_query(query, conn, params=(class_id, today, class_id))
+    df = pd.read_sql_query(query, conn, params=(class_id, subject_id, today, class_id))
     conn.close()
 
     # Build display columns
@@ -902,7 +1134,7 @@ def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0):
     
     for _, row in df.iterrows():
         mssv = row["MSSV"]
-        name = row["Họ và Tên"]
+        name = row["Full Name"]
         db_key = row["db_key"]
 
         if db_key is None or db_key == "":
@@ -926,9 +1158,9 @@ def get_full_attendance(class_id, deadline_hour=8, deadline_minute=0):
 
         rows.append({
             "MSSV": mssv,
-            "Họ và Tên": name,
-            "Thời Gian": time_str,
-            "Trạng Thái": status
+            "Full Name": name,
+            "Time": time_str,
+            "Status": status
         })
 
     return pd.DataFrame(rows)
@@ -945,17 +1177,26 @@ def get_today_log_for_class(class_id):
     return df
 
 
-def export_csv(class_id=None, export_path="app/attendance_export.csv"):
+def export_csv(class_id=None, export_path="app/attendance_export.csv", subject_id=None):
     conn = get_connection()
     if class_id:
         today = datetime.now().strftime("%Y-%m-%d")
-        query = '''
-            SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
-            FROM attendance a
-            LEFT JOIN students s ON a.student_db_key = s.db_key
-            WHERE a.class_id = ? AND a.date = ?
-        '''
-        df = pd.read_sql_query(query, conn, params=(class_id, today))
+        if subject_id is not None:
+            query = '''
+                SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
+                FROM attendance a
+                LEFT JOIN students s ON a.student_db_key = s.db_key
+                WHERE a.class_id = ? AND a.subject_id = ? AND a.date = ?
+            '''
+            df = pd.read_sql_query(query, conn, params=(class_id, subject_id, today))
+        else:
+            query = '''
+                SELECT s.mssv, s.full_name, a.timestamp, a.confidence, a.status
+                FROM attendance a
+                LEFT JOIN students s ON a.student_db_key = s.db_key
+                WHERE a.class_id = ? AND a.date = ?
+            '''
+            df = pd.read_sql_query(query, conn, params=(class_id, today))
     else:
         df = pd.read_sql_query("SELECT * FROM attendance", conn)
     df.to_csv(export_path, index=False)
@@ -964,18 +1205,21 @@ def export_csv(class_id=None, export_path="app/attendance_export.csv"):
         "report.exported",
         entity_type="class" if class_id else "attendance",
         entity_id=str(class_id) if class_id else None,
-        details=f"path={export_path};rows={len(df)}",
+        details=f"path={export_path};subject_id={subject_id};rows={len(df)}",
     )
     return export_path
 
 
-def clear_attendance(class_id=None):
+def clear_attendance(class_id=None, subject_id=None):
     backup_sqlite_db(DB_PATH)
     conn = get_connection()
     c = conn.cursor()
     if class_id:
         today = datetime.now().strftime("%Y-%m-%d")
-        c.execute("DELETE FROM attendance WHERE class_id=? AND date=?", (class_id, today))
+        if subject_id is not None:
+            c.execute("DELETE FROM attendance WHERE class_id=? AND subject_id=? AND date=?", (class_id, subject_id, today))
+        else:
+            c.execute("DELETE FROM attendance WHERE class_id=? AND date=?", (class_id, today))
     else:
         c.execute("DELETE FROM attendance")
     conn.commit()

@@ -13,8 +13,8 @@ def render_attendance_header(attendance_service: AttendanceService, user_role) -
     if selected_class_id is None:
         return False
 
-    st.markdown(f'<div style="font-size:1.5rem; font-weight:800; color:#1b1c1c; margin-bottom:0.25rem;">Danh Sách Điểm Danh</div>', unsafe_allow_html=True)
-    st.markdown(f'<div style="color:#5b403c; font-size:0.8rem; margin-bottom:1.5rem;">Cập nhật lúc: {datetime.now().strftime("%H:%M SA, %d/%m/%Y")}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div style="font-size:1.5rem; font-weight:800; color:#1b1c1c; margin-bottom:0.25rem;">Attendance List</div>', unsafe_allow_html=True)
+    st.markdown(f'<div style="color:#5b403c; font-size:0.8rem; margin-bottom:1.5rem;">Last updated: {datetime.now().strftime("%H:%M, %Y-%m-%d")}</div>', unsafe_allow_html=True)
 
     btn_row1, btn_row2 = st.columns(2)
     with btn_row1:
@@ -26,7 +26,7 @@ def render_attendance_header(attendance_service: AttendanceService, user_role) -
         )
     with btn_row2:
         clear_btn = st.button(
-            "Xoá bảng",
+            "Clear Table",
             key="btn_clear",
             use_container_width=True,
             disabled=not can_perform(user_role, "attendance.clear"),
@@ -39,14 +39,14 @@ def render_attendance_header(attendance_service: AttendanceService, user_role) -
             st.rerun()
             return True
         else:
-            st.warning("Vai trò hiện tại không có quyền xoá bảng điểm danh.")
+            st.warning("Your current role does not have permission to clear the attendance table.")
 
     if export_btn:
         if can_perform(user_role, "report.export"):
             csv_path = attendance_service.export_csv(selected_class_id)
             st.success(f"Exported to {csv_path}")
         else:
-            st.warning("Vai trò hiện tại không có quyền export.")
+            st.warning("Your current role does not have permission to export reports.")
             
     return False
 
@@ -68,10 +68,10 @@ def render_summary_bar(att_df):
     """Displays the present/late/absent summary statistics bar."""
     if att_df is not None and not att_df.empty:
         total = len(att_df)
-        present = len(att_df[att_df["Trạng Thái"] == "PRESENT"])
-        late = len(att_df[att_df["Trạng Thái"] == "LATE"])
-        absent = len(att_df[att_df["Trạng Thái"] == "ABSENT"])
-        unknown = len(att_df[att_df["Trạng Thái"] == "UNKNOWN"])
+        present = len(att_df[att_df["Status"] == "PRESENT"])
+        late = len(att_df[att_df["Status"] == "LATE"])
+        absent = len(att_df[att_df["Status"] == "ABSENT"])
+        unknown = len(att_df[att_df["Status"] == "UNKNOWN"])
 
         st.markdown(f"""
         <div class="summary-bar">
@@ -79,6 +79,6 @@ def render_summary_bar(att_df):
             <span class="summary-chip"><span class="dot dot-late"></span>Late: {late}</span>
             <span class="summary-chip"><span class="dot dot-absent"></span>Absent: {absent}</span>
             <span class="summary-chip"><span class="dot dot-unknown"></span>Unknown: {unknown}</span>
-            <span class="summary-chip" style="margin-left:auto;font-weight:700;">Tổng: {total}</span>
+            <span class="summary-chip" style="margin-left:auto;font-weight:700;">Total: {total}</span>
         </div>
         """, unsafe_allow_html=True)

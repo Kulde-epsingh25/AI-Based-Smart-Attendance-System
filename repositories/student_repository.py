@@ -47,8 +47,8 @@ class StudentRepository:
             details=f"db_key={db_key}",
         )
 
-    def ensure_student_in_class(self, class_id, full_name, db_key, mssv=None):
-        """Create/link a demo student and attach it to the selected class."""
+    def ensure_student_in_class(self, class_id, full_name, db_key, mssv=None, joining_date=None):
+        """Create/link a student and attach it to the selected class."""
         full_name = str(full_name).strip()
         db_key = str(db_key).strip()
         if not full_name or not db_key:
@@ -57,24 +57,32 @@ class StudentRepository:
         backup_sqlite_db(DB_PATH)
         conn = get_connection()
         c = conn.cursor()
+        effective_joining_date = (
+            str(joining_date).strip() if joining_date and str(joining_date).strip() else datetime.now().strftime("%Y-%m-%d")
+        )
 
-        c.execute("SELECT id, mssv FROM students WHERE db_key=?", (db_key,))
+        c.execute("SELECT id, mssv, joining_date FROM students WHERE db_key=?", (db_key,))
         row = c.fetchone()
         if row:
             student_id = row[0]
             c.execute("UPDATE students SET full_name=? WHERE id=?", (full_name, student_id))
+            if joining_date and str(joining_date).strip():
+                c.execute("UPDATE students SET joining_date=? WHERE id=?", (effective_joining_date, student_id))
+            elif not row[2]:
+                c.execute("UPDATE students SET joining_date=? WHERE id=?", (effective_joining_date, student_id))
         else:
             if not mssv:
                 mssv = _next_demo_mssv(c)
             c.execute(
                 """
-                INSERT INTO students (mssv, full_name, db_key)
-                VALUES (?, ?, ?)
+                INSERT INTO students (mssv, full_name, db_key, joining_date)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(mssv) DO UPDATE SET
                     full_name = EXCLUDED.full_name,
-                    db_key = EXCLUDED.db_key
+                    db_key = EXCLUDED.db_key,
+                    joining_date = COALESCE(students.joining_date, EXCLUDED.joining_date)
                 """,
-                (mssv, full_name, db_key),
+                (mssv, full_name, db_key, effective_joining_date),
             )
             c.execute("SELECT id FROM students WHERE mssv=?", (mssv,))
             student_id = c.fetchone()[0]
@@ -105,9 +113,12 @@ class StudentRepository:
         added = 0
         skipped = 0
 
+        today_str = datetime.now().strftime("%Y-%m-%d")
         for _, row in df.iterrows():
             mssv = str(row.get("MSSV", "")).strip()
-            full_name = str(row.get("FullName", row.get("Họ và Tên", ""))).strip()
+            full_name = str(row.get("FullName", row.get("Full Name", ""))).strip()
+            raw_join = str(row.get("JoiningDate", row.get("joining_date", "")) or "").strip()
+            join_val = raw_join if raw_join and raw_join.lower() != "nan" else today_str
 
             if not mssv or not full_name:
                 skipped += 1
@@ -117,10 +128,12 @@ class StudentRepository:
             db_key_to_set = assumed_db_key if assumed_db_key in existing_faces else None
 
             c.execute("""
-                INSERT INTO students (mssv, full_name, db_key)
-                VALUES (?, ?, ?)
-                ON CONFLICT(mssv) DO UPDATE SET full_name = EXCLUDED.full_name
-            """, (mssv, full_name, db_key_to_set))
+                INSERT INTO students (mssv, full_name, db_key, joining_date)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(mssv) DO UPDATE SET
+                    full_name = EXCLUDED.full_name,
+                    joining_date = COALESCE(students.joining_date, EXCLUDED.joining_date)
+            """, (mssv, full_name, db_key_to_set, join_val))
 
             if db_key_to_set:
                 c.execute("UPDATE students SET db_key=? WHERE mssv=?", (db_key_to_set, mssv))
@@ -198,12 +211,12 @@ class StudentRepository:
     @staticmethod
     def validate_roster_dataframe(df):
         required_id = "MSSV"
-        name_options = {"FullName", "Họ và Tên"}
+        name_options = {"FullName", "Full Name"}
         columns = set(df.columns)
         if required_id not in columns:
-            return False, "Roster thiếu cột MSSV."
+            return False, "Roster is missing required 'MSSV' column."
         if not columns.intersection(name_options):
-            return False, "Roster thiếu cột FullName hoặc Họ và Tên."
+            return False, "Roster is missing required 'FullName' or 'Full Name' column."
         if df.empty:
-            return False, "Roster không có sinh viên."
+            return False, "Roster contains no students."
         return True, "OK"

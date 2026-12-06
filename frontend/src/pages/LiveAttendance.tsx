@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useApp } from '../context/AppContext';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useApp, getErrorMessage } from '../context/useApp';
 import { Play, Square, Camera, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 interface AttendanceRow {
@@ -25,6 +25,16 @@ interface TelemetryData {
   spoof_score: number;
 }
 
+interface DetectedFace {
+  bbox: [number, number, number, number];
+  label: string;
+  color: string;
+  identity: string | null;
+  liveness_label: string;
+  liveness_score: number | null;
+  liveness_reason: string;
+}
+
 const formatTime = (timeStr: string | null | undefined) => {
   if (!timeStr) return '--:--:--';
   try {
@@ -36,154 +46,315 @@ const formatTime = (timeStr: string | null | undefined) => {
       return parts[1].split('.')[0];
     }
     return timeStr;
-  } catch (e) {
+  } catch {
     return timeStr;
   }
 };
 
 export const LiveAttendance: React.FC = () => {
   const { selectedClassId, fetchWithAuth } = useApp();
-  
-  const [cameraIndex, setCameraIndex] = useState(0);
+
   const [deadlineHour, setDeadlineHour] = useState(8);
   const [deadlineMinute, setDeadlineMinute] = useState(0);
-  
+  const [subjects, setSubjects] = useState<{ id: number; subject_name: string; subject_code: string | null }[]>([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+
   const [isRunning, setIsRunning] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  
+  const [detectedCount, setDetectedCount] = useState(0);
+
   const [attendanceRows, setAttendanceRows] = useState<AttendanceRow[]>([]);
   const [summary, setSummary] = useState({ present: 0, late: 0, absent: 0, unknown: 0, total: 0 });
   const [latestEvent, setLatestEvent] = useState<TelemetryData | null>(null);
-  
+
   const [isLoading, setIsLoading] = useState(false);
-  
-  const statusPollingRef = useRef<any | null>(null);
-  const dataPollingRef = useRef<any | null>(null);
 
-  const syncCameraStatus = async () => {
-    try {
-      const data = await fetchWithAuth('/api/camera/status');
-      setIsRunning(data.running);
-      if (data.error) {
-        setCameraError(data.error);
-      } else {
-        setCameraError(null);
-      }
-    } catch (err) {
-      console.error('Lỗi sync camera status:', err);
-    }
-  };
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const frameTimerRef = useRef<number | null>(null);
+  const dataTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef<boolean>(false);
 
-  const fetchAttendanceData = async () => {
+  const fetchAttendanceData = useCallback(async () => {
     if (!selectedClassId) return;
     try {
-      const data = await fetchWithAuth(`/api/classes/${selectedClassId}/attendance/today?deadline_hour=${deadlineHour}&deadline_minute=${deadlineMinute}`);
+      const subQuery = selectedSubjectId ? `&subject_id=${selectedSubjectId}` : '';
+      const data = await fetchWithAuth<{
+        rows: AttendanceRow[];
+        summary: { present: number; late: number; absent: number; unknown: number; total: number };
+      }>(`/api/classes/${selectedClassId}/attendance/today?deadline_hour=${deadlineHour}&deadline_minute=${deadlineMinute}${subQuery}`);
       setAttendanceRows(data.rows);
       setSummary(data.summary);
     } catch (err) {
-      console.error('Lỗi lấy dữ liệu điểm danh:', err);
+      console.error('Failed to fetch attendance data:', err);
     }
-  };
+  }, [selectedClassId, selectedSubjectId, deadlineHour, deadlineMinute, fetchWithAuth]);
 
-  const fetchLatestTelemetryEvent = async () => {
-    if (!selectedClassId || !isRunning) return;
+  const fetchLatestTelemetryEvent = useCallback(async () => {
+    if (!selectedClassId) return;
     try {
-      const data = await fetchWithAuth(`/api/recognition/events?class_id=${selectedClassId}&limit=1`);
+      const data = await fetchWithAuth<{ rows: TelemetryData[] }>(`/api/recognition/events?class_id=${selectedClassId}&limit=1`);
       if (data.rows && data.rows.length > 0) {
         setLatestEvent(data.rows[0]);
       }
     } catch (err) {
-      console.error('Lỗi lấy telemetry event:', err);
+      console.error('Failed to fetch telemetry event:', err);
+    }
+  }, [selectedClassId, fetchWithAuth]);
+
+  const stopBrowserCamera = useCallback(() => {
+    if (frameTimerRef.current !== null) {
+      window.clearInterval(frameTimerRef.current);
+      frameTimerRef.current = null;
+    }
+    if (dataTimerRef.current !== null) {
+      window.clearInterval(dataTimerRef.current);
+      dataTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    const overlay = overlayRef.current;
+    if (overlay) {
+      const ctx = overlay.getContext('2d');
+      ctx?.clearRect(0, 0, overlay.width, overlay.height);
+    }
+    inFlightRef.current = false;
+    setDetectedCount(0);
+    setIsRunning(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadSubjects = async () => {
+      if (!selectedClassId) {
+        setSubjects([]);
+        setSelectedSubjectId('');
+        return;
+      }
+      try {
+        const subRes = await fetchWithAuth<{ subjects: { id: number; subject_name: string; subject_code: string | null }[] }>(
+          `/api/classes/${selectedClassId}/subjects`
+        );
+        if (!active) return;
+        setSubjects(subRes.subjects);
+        setSelectedSubjectId(subRes.subjects.length > 0 ? String(subRes.subjects[0].id) : '');
+      } catch (err) {
+        console.error('Failed to load subjects:', err);
+      }
+    };
+    void loadSubjects();
+    return () => {
+      active = false;
+    };
+  }, [selectedClassId, fetchWithAuth]);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      if (!selectedClassId) return;
+      try {
+        const subQuery = selectedSubjectId ? `&subject_id=${selectedSubjectId}` : '';
+        const [attData, telData] = await Promise.all([
+          fetchWithAuth<{
+            rows: AttendanceRow[];
+            summary: { present: number; late: number; absent: number; unknown: number; total: number };
+          }>(`/api/classes/${selectedClassId}/attendance/today?deadline_hour=${deadlineHour}&deadline_minute=${deadlineMinute}${subQuery}`),
+          fetchWithAuth<{ rows: TelemetryData[] }>(`/api/recognition/events?class_id=${selectedClassId}&limit=1`)
+        ]);
+        if (!active) return;
+        setAttendanceRows(attData.rows);
+        setSummary(attData.summary);
+        if (telData.rows && telData.rows.length > 0) {
+          setLatestEvent(telData.rows[0]);
+        }
+      } catch (err) {
+        console.error('Failed to initialize live attendance data:', err);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      stopBrowserCamera();
+    };
+  }, [selectedClassId, selectedSubjectId, deadlineHour, deadlineMinute, fetchWithAuth, stopBrowserCamera]);
+
+  const grabMirroredDataUrl = (): string | null => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      return null;
+    }
+    if (!captureCanvasRef.current) {
+      captureCanvasRef.current = document.createElement('canvas');
+    }
+    const canvas = captureCanvasRef.current;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.save();
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+    return canvas.toDataURL('image/jpeg', 0.85);
+  };
+
+  const drawFacesOverlay = (faces: DetectedFace[], frameW: number, frameH: number) => {
+    const overlay = overlayRef.current;
+    const video = videoRef.current;
+    if (!overlay || !video) return;
+    const w = video.clientWidth || frameW;
+    const h = video.clientHeight || frameH;
+    if (overlay.width !== w || overlay.height !== h) {
+      overlay.width = w;
+      overlay.height = h;
+    }
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    if (!frameW || !frameH) return;
+    const scaleX = w / frameW;
+    const scaleY = h / frameH;
+
+    faces.forEach((face) => {
+      const [x1, y1, x2, y2] = face.bbox;
+      const rx = x1 * scaleX;
+      const ry = y1 * scaleY;
+      const rw = (x2 - x1) * scaleX;
+      const rh = (y2 - y1) * scaleY;
+      const stroke = face.color || '#22c55e';
+
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      const label = face.label || 'Scanning...';
+      ctx.font = '600 12px sans-serif';
+      const pad = 6;
+      const tw = ctx.measureText(label).width;
+      const boxW = Math.min(tw + pad * 2, w - 8);
+      const lx = Math.min(Math.max(4, rx), Math.max(4, w - boxW - 4));
+      const ly = Math.max(4, ry - 24);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(lx, ly, boxW, 22);
+      ctx.fillStyle = stroke;
+      ctx.fillText(label, lx + pad, ly + 15, boxW - pad * 2);
+    });
+  };
+
+  const sendAttendanceFrame = async () => {
+    if (inFlightRef.current || !selectedClassId) return;
+    const dataUrl = grabMirroredDataUrl();
+    if (!dataUrl) return;
+
+    inFlightRef.current = true;
+    try {
+      const res = await fetchWithAuth<{
+        faces: DetectedFace[];
+        frame_width: number;
+        frame_height: number;
+      }>(`/api/classes/${selectedClassId}/camera/frame`, {
+        method: 'POST',
+        body: JSON.stringify({
+          image_base64: dataUrl,
+          deadline_hour: deadlineHour,
+          deadline_minute: deadlineMinute,
+          subject_id: selectedSubjectId ? Number(selectedSubjectId) : null
+        })
+      });
+      const faces: DetectedFace[] = res.faces || [];
+      setDetectedCount(faces.length);
+      drawFacesOverlay(faces, res.frame_width, res.frame_height);
+      setCameraError(null);
+    } catch (err: unknown) {
+      setCameraError(getErrorMessage(err, 'Recognition frame failed.'));
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
-  // Khởi chạy khi load page hoặc đổi lớp học
-  useEffect(() => {
-    syncCameraStatus();
-    fetchAttendanceData();
-    
-    // Polling status camera định kỳ 2 giây
-    statusPollingRef.current = setInterval(syncCameraStatus, 2000);
-    
-    return () => {
-      if (statusPollingRef.current) clearInterval(statusPollingRef.current);
-      if (dataPollingRef.current) clearInterval(dataPollingRef.current);
-    };
-  }, [selectedClassId]);
-
-  // Polling data điểm danh và telemetry khi camera đang chạy
-  useEffect(() => {
-    if (isRunning) {
-      dataPollingRef.current = setInterval(() => {
-        fetchAttendanceData();
-        fetchLatestTelemetryEvent();
-      }, 2000);
-    } else {
-      if (dataPollingRef.current) {
-        clearInterval(dataPollingRef.current);
-      }
-    }
-    
-    return () => {
-      if (dataPollingRef.current) clearInterval(dataPollingRef.current);
-    };
-  }, [isRunning]);
-
   const handleStartCamera = async () => {
     if (!selectedClassId) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('Browser webcam access is unavailable. Please use Chrome/Edge on localhost.');
+      return;
+    }
+
     setIsLoading(true);
     setCameraError(null);
     setLatestEvent(null);
 
     try {
-      await fetchWithAuth(`/api/classes/${selectedClassId}/camera/start`, {
-        method: 'POST',
-        body: JSON.stringify({
-          camera_index: cameraIndex,
-          deadline_hour: deadlineHour,
-          deadline_minute: deadlineMinute,
-          profile: 'default'
-        })
+      const preflight = await fetchWithAuth<{ active_identity_count: number }>(`/api/classes/${selectedClassId}/camera/preflight`);
+      if (!preflight.active_identity_count || preflight.active_identity_count === 0) {
+        setCameraError('No students in this class have active enrolled faces yet. Enroll at least one student first.');
+        setIsLoading(false);
+        return;
+      }
+
+      await fetchWithAuth(`/api/classes/${selectedClassId}/camera/reset`, { method: 'POST' });
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
       });
+
+      streamRef.current = stream;
       setIsRunning(true);
+
+      window.setTimeout(async () => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        frameTimerRef.current = window.setInterval(sendAttendanceFrame, 350);
+        dataTimerRef.current = window.setInterval(() => {
+          fetchAttendanceData();
+          fetchLatestTelemetryEvent();
+        }, 1500);
+      }, 60);
+
       await fetchAttendanceData();
-    } catch (err: any) {
-      setCameraError(err.message || 'Khởi động camera native thất bại.');
+    } catch (err: unknown) {
+      stopBrowserCamera();
+      setCameraError(getErrorMessage(err, 'Failed to start browser webcam.'));
     } finally {
       setIsLoading(false);
     }
   };
 
   const handleStopCamera = async () => {
-    setIsLoading(true);
-    try {
-      await fetchWithAuth('/api/camera/stop', { method: 'POST' });
-      setIsRunning(false);
-      await fetchAttendanceData();
-    } catch (err: any) {
-      setCameraError(err.message || 'Lỗi dừng camera native.');
-    } finally {
-      setIsLoading(false);
-    }
+    stopBrowserCamera();
+    await fetchAttendanceData();
+    await fetchLatestTelemetryEvent();
   };
 
   const handleClearAttendance = async () => {
     if (!selectedClassId) return;
-    if (!window.confirm('Bạn có chắc muốn xóa lịch sử điểm danh của lớp trong hôm nay? Dữ liệu này không thể phục hồi.')) return;
-    
+    if (!window.confirm("Are you sure you want to clear today's attendance records for this class? This cannot be undone.")) return;
+
     try {
-      await fetchWithAuth(`/api/classes/${selectedClassId}/attendance/clear-today`, { method: 'POST' });
+      await fetchWithAuth(`/api/classes/${selectedClassId}/attendance/clear-today${selectedSubjectId ? `?subject_id=${selectedSubjectId}` : ''}`, { method: 'POST' });
+      await fetchWithAuth(`/api/classes/${selectedClassId}/camera/reset`, { method: 'POST' });
       setLatestEvent(null);
       await fetchAttendanceData();
-    } catch (err: any) {
-      alert(err.message || 'Xóa lịch sử điểm danh thất bại.');
+    } catch (err: unknown) {
+      alert(getErrorMessage(err, 'Failed to clear attendance history.'));
     }
   };
 
   const handleExportCSV = async () => {
     if (!selectedClassId) return;
     try {
-      const res = await fetchWithAuth(`/api/classes/${selectedClassId}/attendance/export.csv`);
+      const res = await fetchWithAuth<Response>(`/api/classes/${selectedClassId}/attendance/export.csv${selectedSubjectId ? `?subject_id=${selectedSubjectId}` : ''}`);
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -192,8 +363,8 @@ export const LiveAttendance: React.FC = () => {
       document.body.appendChild(a);
       a.click();
       a.remove();
-    } catch (err: any) {
-      alert('Lỗi xuất tệp tin báo cáo CSV.');
+    } catch {
+      alert('Failed to export CSV report.');
     }
   };
 
@@ -202,14 +373,13 @@ export const LiveAttendance: React.FC = () => {
       <div className="zuzo-card" style={{ minHeight: '400px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
         <div>
           <span style={{ fontSize: '3rem', opacity: 0.1, display: 'block', marginBottom: '1rem' }}>🎓</span>
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', fontWeight: 500, marginBottom: '0.5rem' }}>Chưa chọn lớp học</h2>
-          <p style={{ color: 'var(--text-muted)' }}>Vui lòng chọn lớp học ở thanh điều hướng phía trên để mở bảng điểm danh Live.</p>
+          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', fontWeight: 500, marginBottom: '0.5rem' }}>No Class Selected</h2>
+          <p style={{ color: 'var(--text-muted)' }}>Please select a class from the top navigation bar to open the Live Attendance console.</p>
         </div>
       </div>
     );
   }
 
-  // Liveness Warning conditions
   const isPADModelMissing = latestEvent?.liveness_label === 'UNKNOWN' && latestEvent?.liveness_score === 0;
 
   return (
@@ -221,7 +391,7 @@ export const LiveAttendance: React.FC = () => {
             ✣ Live Attendance Console
           </span>
           <h1 className="font-display" style={{ fontSize: '2.2rem', fontWeight: 500, color: '#ffffff', marginTop: '0.25rem' }}>
-            Giám Sát Thời Gian Thực
+            Real-Time Monitoring
           </h1>
         </div>
         <span
@@ -234,7 +404,7 @@ export const LiveAttendance: React.FC = () => {
             border: `1px solid ${isRunning ? '#22c55e' : '#6b7280'}`
           }}
         >
-          {isRunning ? 'LIVE' : 'SẴN SÀNG'}
+          {isRunning ? `LIVE (${detectedCount} faces)` : 'READY'}
         </span>
       </div>
 
@@ -245,30 +415,57 @@ export const LiveAttendance: React.FC = () => {
         </div>
       )}
 
-      {/* Grid Layout 3 cột */}
-      <div className="grid-3" style={{ gridTemplateColumns: '320px 1fr 400px', gap: '1.5rem' }}>
-        
-        {/* Cột 1: Điều khiển camera */}
+      {/* 3-Column Grid Layout */}
+      <div className="grid-3" style={{ gridTemplateColumns: '420px 1fr 380px', gap: '1.25rem' }}>
+
+        {/* Column 1: Live Browser Camera Feed + Controls */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           <div className="zuzo-card console-dark" style={{ border: '1px solid #2b2925', marginBottom: 0 }}>
-            <h4 className="form-label" style={{ marginBottom: '1rem', color: '#ffffff' }}>Cấu hình Camera</h4>
-            
+            <div style={{ width: '100%', height: '250px', backgroundColor: '#090d16', borderRadius: '10px', border: '1px solid #2b2925', position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
+              {isRunning ? (
+                <>
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
+                  />
+                  <canvas
+                    ref={overlayRef}
+                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
+                  />
+                </>
+              ) : (
+                <div style={{ textAlign: 'center', color: '#9ca3af', padding: '1rem' }}>
+                  <Camera size={36} style={{ color: '#5c5952', margin: '0 auto 0.5rem' }} />
+                  <div style={{ fontSize: '0.85rem' }}>Click Start Live Camera below to begin scanning faces.</div>
+                </div>
+              )}
+            </div>
+
             <div className="form-group">
-              <label className="form-label">Cổng Camera (Index)</label>
-              <input
-                type="number"
+              <label className="form-label">Subject Session</label>
+              <select
                 className="form-input"
-                value={cameraIndex}
-                onChange={(e) => setCameraIndex(Number(e.target.value))}
-                min={0}
-                max={5}
+                value={selectedSubjectId}
+                onChange={(e) => setSelectedSubjectId(e.target.value)}
                 disabled={isRunning || isLoading}
-              />
+              >
+                {subjects.length === 0 ? (
+                  <option value="">General Class Session (Add subjects in Classes)</option>
+                ) : (
+                  subjects.map((sub) => (
+                    <option key={sub.id} value={String(sub.id)}>
+                      {sub.subject_name}{sub.subject_code ? ` (${sub.subject_code})` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
 
             <div className="form-group" style={{ display: 'flex', gap: '0.5rem' }}>
               <div style={{ flex: 1 }}>
-                <label className="form-label">Giờ muộn</label>
+                <label className="form-label">Late Hour</label>
                 <input
                   type="number"
                   className="form-input"
@@ -280,7 +477,7 @@ export const LiveAttendance: React.FC = () => {
                 />
               </div>
               <div style={{ flex: 1 }}>
-                <label className="form-label">Phút muộn</label>
+                <label className="form-label">Late Minute</label>
                 <input
                   type="number"
                   className="form-input"
@@ -293,45 +490,34 @@ export const LiveAttendance: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ marginTop: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {isRunning ? (
                 <button onClick={handleStopCamera} className="btn btn-primary" style={{ backgroundColor: '#ef4444', borderColor: '#ef4444', color: '#ffffff', width: '100%', gap: '0.5rem' }} disabled={isLoading}>
                   <Square size={16} fill="#ffffff" />
-                  Dừng camera native
+                  Stop Camera
                 </button>
               ) : (
                 <button onClick={handleStartCamera} className="btn btn-primary" style={{ width: '100%', gap: '0.5rem' }} disabled={isLoading}>
                   <Play size={16} fill="#ffffff" />
-                  Khởi động camera native
+                  Start Live Camera
                 </button>
               )}
             </div>
           </div>
-          
-          {/* Hướng dẫn Camera Native */}
-          <div className="zuzo-card console-dark" style={{ border: '1px solid #2b2925', fontSize: '0.8rem', color: '#a09d96', marginBottom: 0 }}>
-            <Camera size={20} style={{ color: 'var(--primary)', marginBottom: '0.5rem' }} />
-            <p style={{ fontWeight: 600, color: '#ffffff', marginBottom: '0.25rem' }}>Giao diện Native:</p>
-            <p>
-              Camera sẽ được mở trong một cửa sổ riêng trên máy chủ. Giao diện Web sẽ tự động đồng bộ trạng thái và hiển thị danh sách điểm danh thời gian thực bên phải.
-            </p>
-          </div>
         </div>
 
-        {/* Cột 2: Viễn thông nhận diện và liveness */}
+        {/* Column 2: Recognition & Liveness Telemetry */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          {/* Telemetry Panel */}
           <div className="zuzo-card console-dark" style={{ border: '1px solid #2b2925', flex: 1, marginBottom: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-            <h4 className="form-label" style={{ color: '#ffffff', marginBottom: '1.5rem' }}>Dữ liệu quét mới nhất</h4>
-            
-            {/* Liveness warning toàn cục */}
+            <h4 className="form-label" style={{ color: '#ffffff', marginBottom: '1.5rem' }}>Latest Scan Telemetry</h4>
+
             {isPADModelMissing && (
               <div style={{ backgroundColor: 'rgba(239,68,68,0.15)', border: '1px solid #ef4444', color: '#f87171', borderRadius: '8px', padding: '0.75rem', marginBottom: '1.5rem', display: 'flex', gap: '0.5rem', fontSize: '0.8rem' }}>
                 <AlertTriangle size={18} style={{ flexShrink: 0 }} />
                 <div>
-                  <strong>Lọc giả mạo gặp sự cố (PAD error)</strong>
+                  <strong>Anti-Spoofing Error (PAD Model Missing)</strong>
                   <p style={{ color: '#a09d96', marginTop: '0.25rem' }}>
-                    Không thể phân tích Liveness. Giao diện điểm danh bị khóa (Fail-Closed) để bảo đảm bảo mật.
+                    Place <code>models/pad/minifasnet.onnx</code> or disable PAD liveness to log attendance (Fail-Closed active).
                   </p>
                 </div>
               </div>
@@ -345,7 +531,7 @@ export const LiveAttendance: React.FC = () => {
                       {(latestEvent.student_db_key || 'UNKNOWN').replace(/_/g, ' ')}
                     </h2>
                     <span className="mono" style={{ fontSize: '0.85rem', color: '#a09d96' }}>
-                      Sự kiện: {formatTime(latestEvent.created_at)}
+                      Event Time: {formatTime(latestEvent.created_at)}
                     </span>
                   </div>
                   <span
@@ -364,7 +550,7 @@ export const LiveAttendance: React.FC = () => {
                 </div>
 
                 <div className="telemetry-grid">
-                  <span className="telemetry-label">Nhận diện:</span>
+                  <span className="telemetry-label">Recognition:</span>
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#ffffff' }}>
                       <span className="mono">Confidence</span>
@@ -433,7 +619,7 @@ export const LiveAttendance: React.FC = () => {
                 {/* PAD Scores Grid */}
                 <div style={{ borderTop: '1px solid #2b2925', paddingTop: '1.25rem' }}>
                   <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#a09d96', textTransform: 'uppercase', marginBottom: '0.75rem' }}>
-                    Chi tiết điểm số PAD (MiniFASNet)
+                    PAD Score Breakdown (MiniFASNet)
                   </div>
                   <div className="grid-2" style={{ gap: '0.75rem' }}>
                     <div style={{ backgroundColor: '#252320', padding: '0.5rem 0.75rem', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
@@ -485,19 +671,19 @@ export const LiveAttendance: React.FC = () => {
             ) : (
               <div style={{ textAlign: 'center', padding: '2rem', color: '#a09d96' }}>
                 <ShieldCheck size={36} style={{ color: '#5c5952', marginBottom: '0.5rem', display: 'block', margin: '0 auto 0.5rem' }} />
-                <span>Chờ dữ liệu nhận diện...</span>
+                <span>Waiting for recognition events...</span>
               </div>
             )}
           </div>
         </div>
 
-        {/* Cột 3: Bảng điểm danh thời gian thực */}
+        {/* Column 3: Live Attendance Roster */}
         <div className="zuzo-card console-dark" style={{ border: '1px solid #2b2925', marginBottom: 0, display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid #2b2925', paddingBottom: '0.5rem' }}>
-            <h4 style={{ color: '#ffffff', fontFamily: 'var(--font-sans)', fontSize: '0.9rem', fontWeight: 600 }}>Điểm Danh Lớp học</h4>
+            <h4 style={{ color: '#ffffff', fontFamily: 'var(--font-sans)', fontSize: '0.9rem', fontWeight: 600 }}>Class Attendance</h4>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button onClick={handleExportCSV} className="btn" style={{ height: '28px', fontSize: '0.75rem', padding: '0 0.5rem' }}>
-                Xuất CSV
+                Export CSV
               </button>
               <button onClick={handleClearAttendance} className="btn btn-danger" style={{ height: '28px', fontSize: '0.75rem', padding: '0 0.5rem' }}>
                 Reset
@@ -507,10 +693,10 @@ export const LiveAttendance: React.FC = () => {
 
           {/* Counts */}
           <div style={{ display: 'flex', justifyContent: 'space-between', backgroundColor: '#252320', borderRadius: '8px', padding: '0.75rem', marginBottom: '1rem', fontSize: '0.8rem' }}>
-            <div>Có mặt: <span className="mono" style={{ color: '#22c55e', fontWeight: 700 }}>{summary.present}</span></div>
-            <div>Muộn: <span className="mono" style={{ color: '#eab308', fontWeight: 700 }}>{summary.late}</span></div>
-            <div>Vắng: <span className="mono" style={{ color: '#ef4444', fontWeight: 700 }}>{summary.absent}</span></div>
-            <div>Tổng: <span className="mono" style={{ color: '#ffffff', fontWeight: 700 }}>{summary.total}</span></div>
+            <div>Present: <span className="mono" style={{ color: '#22c55e', fontWeight: 700 }}>{summary.present}</span></div>
+            <div>Late: <span className="mono" style={{ color: '#eab308', fontWeight: 700 }}>{summary.late}</span></div>
+            <div>Absent: <span className="mono" style={{ color: '#ef4444', fontWeight: 700 }}>{summary.absent}</span></div>
+            <div>Total: <span className="mono" style={{ color: '#ffffff', fontWeight: 700 }}>{summary.total}</span></div>
           </div>
 
           {/* Table */}
@@ -518,9 +704,9 @@ export const LiveAttendance: React.FC = () => {
             <table className="zuzo-table">
               <thead>
                 <tr>
-                  <th>MSSV</th>
-                  <th>Sinh viên</th>
-                  <th style={{ textAlign: 'right' }}>Thời gian</th>
+                  <th>Student ID</th>
+                  <th>Student</th>
+                  <th style={{ textAlign: 'right' }}>Time</th>
                 </tr>
               </thead>
               <tbody>
@@ -538,7 +724,7 @@ export const LiveAttendance: React.FC = () => {
                 {attendanceRows.filter(row => row.status === 'PRESENT' || row.status === 'LATE').length === 0 && (
                   <tr>
                     <td colSpan={3} style={{ textAlign: 'center', padding: '2rem', color: '#a09d96', fontSize: '0.85rem' }}>
-                      Chưa ghi nhận điểm danh.
+                      No attendance recorded yet.
                     </td>
                   </tr>
                 )}

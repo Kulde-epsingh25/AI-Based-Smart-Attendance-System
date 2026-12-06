@@ -8,13 +8,13 @@ _PORTALS = {
         "label": "Admin Portal",
         "description": "Full system administration",
         "tabs": ("setup", "roster", "face"),
-        "tab_labels": ("Lop hoc", "Danh sach", "Khuon mat"),
+        "tab_labels": ("Classes", "Roster", "Faces"),
     },
     ROLE_TEACHER: {
         "label": "Teacher Portal",
         "description": "Attendance and class operations",
         "tabs": ("roster", "face"),
-        "tab_labels": ("Danh sach", "Khuon mat"),
+        "tab_labels": ("Roster", "Faces"),
     },
 }
 

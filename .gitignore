@@ -23,7 +23,9 @@ wheels/
 
 # Virtual Environment
 venv/
+.venv/
 ENV/
+.pytest_cache/
 node_modules/
 
 # Data and Models

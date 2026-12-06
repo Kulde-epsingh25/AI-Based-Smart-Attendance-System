@@ -14,11 +14,11 @@ def render_navbar():
     st.markdown("""
 <div class="zuzo-nav">
     <div style="display:flex;align-items:center;gap:2rem;">
-        <span class="brand"><span class="brand-mark">✣</span> ZuzoNKT</span>
+        <span class="brand"><span class="brand-mark">✣</span> Smart Attendance</span>
         <div class="nav-links">
-            <a href="#">Điểm danh</a>
-            <a href="#">Lớp học</a>
-            <a href="#">Giám sát</a>
+            <a href="#">Attendance</a>
+            <a href="#">Classes</a>
+            <a href="#">Monitoring</a>
         </div>
     </div>
     <div class="nav-status">Face Attendance</div>
@@ -43,12 +43,12 @@ def render_footer():
 <div class="zuzo-footer">
     <div style="display: flex; justify-content: space-between; align-items: flex-end; width: 100%; text-align: left;">
         <div style="flex: 1;">
-            <div class="footer-brand" style="margin-bottom: 1px;">Đại học Bách Khoa Hà Nội</div>
-            <div style="font-size: 0.8rem; color: #5b403c; line-height: 1.2;">Số 1 Đại Cồ Việt, Hai Bà Trưng, Hà Nội</div>
+            <div class="footer-brand" style="margin-bottom: 1px;">Smart Attendance System</div>
+            <div style="font-size: 0.8rem; color: #5b403c; line-height: 1.2;">AI-Based Face Recognition &amp; Liveness Detection</div>
         </div>
         <div style="flex: 1;"></div>
         <div style="flex: 1; text-align: right;">
-            <div style="font-size: 0.8rem; color: #5b403c;">© 2026 HUST. All rights reserved.</div>
+            <div style="font-size: 0.8rem; color: #5b403c;">&copy; 2026-2027 Smart Attendance.</div>
         </div>
     </div>
 </div>
@@ -57,7 +57,7 @@ def render_footer():
 def render_attendance_html(df):
     """Render attendance DataFrame as styled HTML table."""
     if df.empty:
-        return '<p style="text-align:center;color:var(--on-surface-variant);padding:2rem;">Chưa có sinh viên trong lớp. Upload danh sách bên trái.</p>'
+        return '<p style="text-align:center;color:var(--on-surface-variant);padding:2rem;">No students in this class yet. Upload a roster on the left.</p>'
 
     badge_map = {
         "PRESENT": "badge-present",
@@ -76,15 +76,15 @@ def render_attendance_html(df):
 
     rows_list = []
     for _, row in df.iterrows():
-        status = row["Trạng Thái"]
+        status = row["Status"]
         badge_cls = badge_map.get(status, "badge-unknown")
         label = label_map.get(status, status)
-        time_val = row["Thời Gian"]
+        time_val = row["Time"]
 
         row_html = (
             f"<tr>"
             f"<td>{row['MSSV']}</td>"
-            f"<td>{row['Họ và Tên']}</td>"
+            f"<td>{row['Full Name']}</td>"
             f"<td>{time_val}</td>"
             f"<td><span class='badge {badge_cls}'>{label}</span></td>"
             f"</tr>"
@@ -98,7 +98,7 @@ def render_attendance_html(df):
         f'<div style="overflow-x:auto;">'
         f'<table class="att-table">'
         f'<thead>'
-        f'<tr><th>MSSV</th><th>Họ và Tên</th><th>Thời gian</th><th>Trạng thái</th></tr>'
+        f'<tr><th>Student ID</th><th>Full Name</th><th>Time</th><th>Status</th></tr>'
         f'</thead>'
         f'<tbody>{rows_joined}</tbody>'
         f'</table>'

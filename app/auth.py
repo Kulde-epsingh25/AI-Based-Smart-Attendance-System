@@ -1,5 +1,6 @@
 ROLE_ADMIN = "admin"
 ROLE_TEACHER = "teacher"
+ROLE_STUDENT = "student"
 ROLE_VIEWER = "viewer"
 SESSION_USER_KEY = "current_user"
 
@@ -12,18 +13,32 @@ PERMISSIONS = {
     ROLE_ADMIN: {
         "attendance.run",
         "attendance.clear",
+        "attendance.manual",
         "class.delete",
         "roster.import",
         "face.register",
         "report.export",
         "system.monitor",
+        "subject.manage",
+        "calendar.manage",
+        "leave.review",
+        "admin.users",
+        "admin.overview",
     },
     ROLE_TEACHER: {
         "attendance.run",
+        "attendance.manual",
         "roster.import",
         "face.register",
         "report.export",
         "system.monitor",
+        "subject.manage",
+        "calendar.manage",
+        "leave.review",
+    },
+    ROLE_STUDENT: {
+        "student.self_view",
+        "leave.apply",
     },
     ROLE_VIEWER: {
         "system.monitor",
@@ -65,14 +80,21 @@ def verify_password(password, password_hash):
 
 
 def sanitize_user_for_session(user):
-    """Keep only non-sensitive user fields in Streamlit session state."""
+    """Keep only non-sensitive user fields in session state."""
     if not user:
         return None
-    return {
+    sanitized = {
         "id": int(user["id"]),
         "username": str(user["username"]),
         "role": str(user["role"]),
     }
+    if user.get("student_id") is not None:
+        sanitized["student_id"] = int(user["student_id"])
+    if user.get("mssv"):
+        sanitized["mssv"] = str(user["mssv"])
+    if user.get("full_name"):
+        sanitized["full_name"] = str(user["full_name"])
+    return sanitized
 
 
 def set_session_user(session_state, user):

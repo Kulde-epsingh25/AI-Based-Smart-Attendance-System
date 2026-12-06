@@ -55,7 +55,7 @@ from app.native_camera import (
 # Page config
 # ──────────────────────────────────────────────
 st.set_page_config(
-    page_title="ZuzoNKT – Điểm Danh Thông Minh",
+    page_title="Smart Attendance System",
     page_icon="🎓",
     layout="wide",
     initial_sidebar_state="collapsed"
@@ -126,7 +126,7 @@ if st.session_state.selected_class_id is None:
 sync_native_camera_state(st.session_state)
 
 # Title & Styled Navigation Tabs Header
-st.markdown('<h1 class="page-title" style="margin-top:-1rem;">Hệ Thống Điểm Danh Thông Minh</h1>', unsafe_allow_html=True)
+st.markdown('<h1 class="page-title" style="margin-top:-1rem;">Smart Attendance Management System</h1>', unsafe_allow_html=True)
 st.caption(f"{current_portal['label']} - {current_portal['description']}")
 render_tabs()
 
@@ -134,15 +134,15 @@ db = st.session_state.db
 
 def get_console_state():
     if st.session_state.capture_mode:
-        return "REGISTERING", "Đăng ký khuôn mặt", "console-registering"
+        return "REGISTERING", "Face Enrollment", "console-registering"
     if st.session_state.run:
-        return "LIVE", "Đang điểm danh", "console-live"
-    return "READY", "Sẵn sàng", "console-ready"
+        return "LIVE", "Attendance Active", "console-live"
+    return "READY", "Ready", "console-ready"
 
 def permission_note(permission):
     if can_perform(st.session_state.user_role, permission):
         return ""
-    return "Vai trò hiện tại không có quyền thực hiện thao tác này."
+    return "Your current role does not have permission to perform this action."
 
 
 def render_attendance_dashboard():
@@ -175,7 +175,7 @@ def render_attendance_dashboard():
             <div style="text-align:center;">
                 <div style="font-size:3rem;opacity:0.2;margin-bottom:0.5rem;"></div>
                 <p style="color:var(--on-surface-variant);font-weight:500;">
-                    Chọn hoặc tạo lớp bên trái để bắt đầu điểm danh.
+                    Select or create a class on the left to start attendance.
                 </p>
             </div>
         </div>
@@ -208,7 +208,7 @@ with col_left:
         </div>
         <div class="console-title">{console_label}</div>
         <div class="console-copy">
-            Camera chạy bằng cửa sổ OpenCV native; dashboard web chỉ điều khiển và cập nhật bảng điểm danh.
+            The camera runs in a native OpenCV window; the web dashboard controls the session and updates the attendance table.
         </div>
     </section>
     """, unsafe_allow_html=True)
@@ -268,12 +268,12 @@ with col_left:
         or (st.session_state.capture_mode and not st.session_state.run)
         or (not st.session_state.run and not can_start_attendance)
     )
-    start_label = "Dừng điểm danh" if st.session_state.run else "Bắt đầu điểm danh"
+    start_label = "Stop Attendance" if st.session_state.run else "Start Attendance"
     if st.button(start_label, key="btn_toggle_cam", use_container_width=True, disabled=start_disabled):
         if not can_perform(st.session_state.user_role, "attendance.run"):
-            st.warning("Vai trò hiện tại không có quyền mở camera điểm danh.")
+            st.warning("Your current role does not have permission to start the attendance camera.")
         elif not st.session_state.run and not can_start_attendance:
-            st.warning("Vui lòng chọn danh sách default hoặc upload roster trước khi điểm danh.")
+            st.warning("Please apply the default roster or upload a roster before taking attendance.")
         else:
             if st.session_state.run:
                 stop_native_camera_session(st.session_state)
@@ -293,9 +293,9 @@ with col_left:
         
     if start_disabled and not st.session_state.run:
         if st.session_state.capture_mode:
-            reason = "Đang đăng ký khuôn mặt; hoàn tất hoặc huỷ trước khi mở điểm danh."
+            reason = "Face enrollment is in progress; finish or cancel it before starting attendance."
         else:
-            reason = permission_note("attendance.run") or "Cần chọn lớp có roster trước khi điểm danh."
+            reason = permission_note("attendance.run") or "Select a class with a roster before starting attendance."
         st.caption(reason)
 
     # Face capture mode render
@@ -306,8 +306,8 @@ with col_left:
             """
             <div class="zuzo-card" style="min-height:220px;display:flex;align-items:center;justify-content:center;">
                 <div style="text-align:center;color:var(--on-surface-variant);font-weight:600;">
-                    Camera native đang chạy trong cửa sổ OpenCV riêng.<br/>
-                    Nhấn Q/ESC trong cửa sổ camera hoặc Dừng điểm danh trên web để tắt.
+                    Native camera is running in a separate OpenCV window.<br/>
+                    Press Q/ESC in the camera window or click Stop Attendance to exit.
                 </div>
             </div>
             """,
@@ -321,14 +321,14 @@ with col_left:
             """
             <div class="zuzo-card" style="min-height:360px;display:flex;align-items:center;justify-content:center;">
                 <div style="text-align:center;color:var(--on-surface-variant);font-weight:600;">
-                    Nhấn Bắt đầu điểm danh để mở cửa sổ camera native.
+                    Click Start Attendance to open the native camera window.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
     # Class Information section
-    st.markdown('<div style="text-transform:uppercase; font-size:0.75rem; font-weight:700; color:#5b403c; margin-bottom:1.5rem; letter-spacing:0.05em;">Thông Tin Lớp Học</div>', unsafe_allow_html=True)
+    st.markdown('<div style="text-transform:uppercase; font-size:0.75rem; font-weight:700; color:#5b403c; margin-bottom:1.5rem; letter-spacing:0.05em;">Class Information</div>', unsafe_allow_html=True)
     render_class_selector(class_service, default_class_id)
     render_class_info(class_service)
 

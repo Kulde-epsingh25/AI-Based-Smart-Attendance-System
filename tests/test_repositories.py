@@ -131,7 +131,7 @@ class RepositoryTests(unittest.TestCase):
         # Get full attendance DataFrame
         full_df = att_repo.get_full_attendance(class_id)
         self.assertGreaterEqual(len(full_df), 1)
-        self.assertIn("Bob Builder", full_df["Họ và Tên"].values)
+        self.assertIn("Bob Builder", full_df["Full Name"].values)
 
         # Check today log
         today_set = att_repo.get_attended_today(class_id)

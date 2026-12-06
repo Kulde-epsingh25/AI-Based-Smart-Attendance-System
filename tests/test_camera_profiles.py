@@ -27,7 +27,7 @@ class CameraProfileTests(unittest.TestCase):
         options = profile_options()
 
         self.assertEqual(list(options), ["smooth"])
-        self.assertIn("Mượt", options["smooth"])
+        self.assertIn("Smooth", options["smooth"])
 
 
 if __name__ == "__main__":

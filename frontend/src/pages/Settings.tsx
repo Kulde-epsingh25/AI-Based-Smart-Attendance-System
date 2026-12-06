@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { useApp } from '../context/AppContext';
-import { ShieldAlert, CheckCircle, Database, Server, Clipboard } from 'lucide-react';
+import { useApp, getErrorMessage } from '../context/useApp';
+import { ShieldAlert, CheckCircle, Database, Server, Clipboard, Users, UserPlus, KeyRound, Lock, Unlock } from 'lucide-react';
 
 interface PreflightData {
   active_identity_count: number;
@@ -30,47 +30,139 @@ interface AuditLogRow {
   details?: string;
 }
 
+interface UserAccountRow {
+  id: number;
+  username: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+  student_id: number | null;
+  mssv: string | null;
+  full_name: string | null;
+}
+
 export const Settings: React.FC = () => {
-  const { selectedClassId, fetchWithAuth } = useApp();
-  const [activeTab, setActiveTab] = useState<'system' | 'integrity' | 'audit'>('system');
+  const { selectedClassId, fetchWithAuth, user: currentUser } = useApp();
+  const [activeTab, setActiveTab] = useState<'users' | 'system' | 'integrity' | 'audit'>('users');
   const [preflight, setPreflight] = useState<PreflightData | null>(null);
   const [integrity, setIntegrity] = useState<IntegrityReport | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+
+  const [users, setUsers] = useState<UserAccountRow[]>([]);
+  const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [userSearch, setUserSearch] = useState<string>('');
+  const [newUsername, setNewUsername] = useState<string>('');
+  const [newPassword, setNewPassword] = useState<string>('');
+  const [newRole, setNewRole] = useState<'teacher' | 'admin'>('teacher');
+  const [resetInputs, setResetInputs] = useState<Record<number, string>>({});
+  const [userMessage, setUserMessage] = useState<string | null>(null);
   
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchSystemData = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      if (selectedClassId) {
-        const preflightData = await fetchWithAuth(`/api/classes/${selectedClassId}/camera/preflight`);
-        setPreflight(preflightData);
-      }
-      const auditData = await fetchWithAuth('/api/audit/logs?limit=50');
-      setAuditLogs(auditData.rows);
-    } catch (err: any) {
-      console.error(err);
-      setError(err.message || 'Lỗi không thể tải dữ liệu hệ thống.');
-    } finally {
-      setIsLoading(false);
-    }
+  const loadUsers = async (rFilter = roleFilter, sQuery = userSearch) => {
+    const params = new URLSearchParams();
+    if (rFilter !== 'ALL') params.set('role', rFilter);
+    if (sQuery.trim()) params.set('search', sQuery.trim());
+    const qs = params.toString();
+    const res = await fetchWithAuth<{ users: UserAccountRow[] }>(qs ? `/api/admin/users?${qs}` : '/api/admin/users');
+    setUsers(res.users);
   };
 
   useEffect(() => {
-    fetchSystemData();
-  }, [selectedClassId, activeTab]);
+    let active = true;
+    const load = async () => {
+      setIsLoading(true);
+      setError(null);
+      try {
+        if (selectedClassId) {
+          const preflightData = await fetchWithAuth<PreflightData>(`/api/classes/${selectedClassId}/camera/preflight`);
+          if (!active) return;
+          setPreflight(preflightData);
+        }
+        const [auditData, usersData] = await Promise.all([
+          fetchWithAuth<{ rows: AuditLogRow[] }>('/api/audit/logs?limit=50'),
+          fetchWithAuth<{ users: UserAccountRow[] }>('/api/admin/users'),
+        ]);
+        if (!active) return;
+        setAuditLogs(auditData.rows);
+        setUsers(usersData.users);
+      } catch (err: unknown) {
+        if (!active) return;
+        console.error(err);
+        setError(getErrorMessage(err, 'Failed to load system settings data.'));
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [selectedClassId, activeTab, fetchWithAuth]);
+
+  const handleCreateStaffUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setUserMessage(null);
+    try {
+      await fetchWithAuth('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({ username: newUsername, password: newPassword, role: newRole }),
+      });
+      setUserMessage(`Created ${newRole} account "${newUsername.trim()}".`);
+      setNewUsername('');
+      setNewPassword('');
+      await loadUsers();
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to create user account.'));
+    }
+  };
+
+  const handleToggleUserStatus = async (row: UserAccountRow) => {
+    setError(null);
+    setUserMessage(null);
+    try {
+      await fetchWithAuth(`/api/admin/users/${row.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: !row.is_active }),
+      });
+      setUserMessage(`${row.username} is now ${!row.is_active ? 'ACTIVE' : 'SUSPENDED'}.`);
+      await loadUsers();
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to update account status.'));
+    }
+  };
+
+  const handleResetPassword = async (row: UserAccountRow) => {
+    const pw = (resetInputs[row.id] || '').trim();
+    if (pw.length < 4) {
+      setError('Reset password must be at least 4 characters long.');
+      return;
+    }
+    setError(null);
+    setUserMessage(null);
+    try {
+      await fetchWithAuth(`/api/admin/users/${row.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ new_password: pw }),
+      });
+      setResetInputs((prev) => ({ ...prev, [row.id]: '' }));
+      setUserMessage(`Password reset for "${row.username}".`);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to reset password.'));
+    }
+  };
 
   const handleRunIntegrityCheck = async () => {
     setIsLoading(true);
     setError(null);
     setIntegrity(null);
     try {
-      const data = await fetchWithAuth('/api/integrity/check', { method: 'POST' });
+      const data = await fetchWithAuth<IntegrityReport>('/api/integrity/check', { method: 'POST' });
       setIntegrity(data);
-    } catch (err: any) {
-      setError(err.message || 'Chạy kiểm tra toàn vẹn thất bại.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Integrity check failed.'));
     } finally {
       setIsLoading(false);
     }
@@ -80,15 +172,15 @@ export const Settings: React.FC = () => {
     if (!integrity) return;
     const reportText = JSON.stringify(integrity, null, 2);
     navigator.clipboard.writeText(reportText);
-    alert('Đã sao chép báo cáo toàn vẹn vào bộ nhớ tạm!');
+    alert('Integrity report copied to clipboard!');
   };
 
   return (
     <div>
-      {/* Header trang */}
+      {/* Page Header */}
       <div style={{ marginBottom: '2rem' }}>
-        <h1 className="font-display" style={{ fontSize: '2.5rem', fontWeight: 500 }}>Hệ thống & Cài đặt</h1>
-        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Theo dõi cấu hình kỹ thuật, audit log và kiểm tra sự toàn vẹn của dữ liệu.</p>
+        <h1 className="font-display" style={{ fontSize: '2.5rem', fontWeight: 500 }}>System & Settings</h1>
+        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Monitor technical configuration, audit logs, and database integrity checks.</p>
       </div>
 
       {error && (
@@ -97,8 +189,27 @@ export const Settings: React.FC = () => {
         </div>
       )}
 
+      {userMessage && (
+        <div className="zuzo-card" style={{ backgroundColor: 'var(--success-bg)', border: '1px solid rgba(19, 115, 51, 0.2)', color: 'var(--success)', padding: '1rem', marginBottom: '1.5rem' }}>
+          {userMessage}
+        </div>
+      )}
+
       {/* Tabs Menu */}
-      <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
+        <button
+          onClick={() => setActiveTab('users')}
+          className="btn"
+          style={{
+            height: '34px',
+            gap: '0.4rem',
+            borderColor: activeTab === 'users' ? 'var(--primary)' : 'var(--border)',
+            backgroundColor: activeTab === 'users' ? 'var(--surface-raised)' : 'transparent',
+            color: activeTab === 'users' ? 'var(--primary)' : 'var(--text-primary)'
+          }}
+        >
+          <Users size={15} /> Users & Roles ({users.length})
+        </button>
         <button
           onClick={() => setActiveTab('system')}
           className="btn"
@@ -109,7 +220,7 @@ export const Settings: React.FC = () => {
             color: activeTab === 'system' ? 'var(--primary)' : 'var(--text-primary)'
           }}
         >
-          Cấu hình hệ thống
+          System Configuration
         </button>
         <button
           onClick={() => setActiveTab('integrity')}
@@ -121,7 +232,7 @@ export const Settings: React.FC = () => {
             color: activeTab === 'integrity' ? 'var(--primary)' : 'var(--text-primary)'
           }}
         >
-          Kiểm tra toàn vẹn (Integrity)
+          Data Integrity Check
         </button>
         <button
           onClick={() => setActiveTab('audit')}
@@ -133,20 +244,182 @@ export const Settings: React.FC = () => {
             color: activeTab === 'audit' ? 'var(--primary)' : 'var(--text-primary)'
           }}
         >
-          Nhật ký hệ thống (Audit Logs)
+          Audit Logs
         </button>
       </div>
 
-      {/* Tab 1: Cấu hình hệ thống */}
+      {/* Tab 0: Users & Role Governance */}
+      {activeTab === 'users' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <h3 className="zuzo-card-title">Create Teacher or Admin Account</h3>
+            <form onSubmit={handleCreateStaffUser} className="grid-3" style={{ gap: '1rem', alignItems: 'end' }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Username *</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="e.g. prof_sharma"
+                  required
+                />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Initial Password *</label>
+                <input
+                  type="password"
+                  className="form-input"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 4 characters"
+                  required
+                />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Role *</label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <select
+                    className="form-input"
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as 'teacher' | 'admin')}
+                  >
+                    <option value="teacher">Teacher (Faculty)</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                  <button type="submit" className="btn btn-primary" style={{ gap: '0.35rem', whiteSpace: 'nowrap' }}>
+                    <UserPlus size={15} /> Create
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <div className="zuzo-card" style={{ marginBottom: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
+              <h3 className="zuzo-card-title" style={{ marginBottom: 0 }}>Registered User Accounts</h3>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <select
+                  className="form-input"
+                  value={roleFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setRoleFilter(next);
+                    void loadUsers(next, userSearch);
+                  }}
+                  style={{ width: '150px', height: '34px', fontSize: '0.82rem' }}
+                >
+                  <option value="ALL">All Roles</option>
+                  <option value="admin">Admin</option>
+                  <option value="teacher">Teacher</option>
+                  <option value="student">Student</option>
+                </select>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={userSearch}
+                  onChange={(e) => {
+                    const q = e.target.value;
+                    setUserSearch(q);
+                    void loadUsers(roleFilter, q);
+                  }}
+                  placeholder="Search username / roll no..."
+                  style={{ width: '210px', height: '34px', fontSize: '0.82rem' }}
+                />
+              </div>
+            </div>
+
+            <div className="table-container" style={{ maxHeight: '420px' }}>
+              <table className="zuzo-table">
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Role</th>
+                    <th>Linked Student</th>
+                    <th>Status</th>
+                    <th>Reset Password</th>
+                    <th style={{ textAlign: 'right' }}>Account Access</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((row) => {
+                    const isSelf = currentUser?.id === row.id;
+                    return (
+                      <tr key={row.id}>
+                        <td className="mono" style={{ fontWeight: 700 }}>{row.username}</td>
+                        <td>
+                          <span className={`badge ${row.role === 'admin' ? 'badge-absent' : row.role === 'teacher' ? 'badge-late' : 'badge-present'}`}>
+                            {row.role.toUpperCase()}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                          {row.full_name ? `${row.full_name} (${row.mssv})` : '--'}
+                        </td>
+                        <td>
+                          <span className={`badge ${row.is_active ? 'badge-present' : 'badge-absent'}`}>
+                            {row.is_active ? 'ACTIVE' : 'SUSPENDED'}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                            <input
+                              type="password"
+                              className="form-input"
+                              placeholder="New password..."
+                              value={resetInputs[row.id] || ''}
+                              onChange={(e) => setResetInputs((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                              style={{ height: '30px', width: '130px', fontSize: '0.76rem', padding: '0 0.45rem' }}
+                            />
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ height: '30px', padding: '0 0.55rem', fontSize: '0.75rem', gap: '0.25rem' }}
+                              onClick={() => void handleResetPassword(row)}
+                            >
+                              <KeyRound size={12} /> Reset
+                            </button>
+                          </div>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className={`btn ${row.is_active ? 'btn-danger' : ''}`}
+                            disabled={isSelf}
+                            onClick={() => void handleToggleUserStatus(row)}
+                            style={{ height: '30px', padding: '0 0.6rem', fontSize: '0.76rem', gap: '0.3rem' }}
+                            title={isSelf ? 'Cannot deactivate your own admin session' : ''}
+                          >
+                            {row.is_active ? <Lock size={12} /> : <Unlock size={12} />}
+                            {row.is_active ? 'Suspend' : 'Activate'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {users.length === 0 && (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>
+                        No user accounts match the filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 1: System Configuration */}
       {activeTab === 'system' && (
         <div className="zuzo-card" style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          <h3 className="zuzo-card-title">Tham Số Cấu Hình Kỹ Thuật</h3>
+          <h3 className="zuzo-card-title">Technical Configuration Parameters</h3>
           
           <div className="grid-2">
             <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '1.25rem', display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
               <Server size={24} style={{ color: 'var(--primary)' }} />
               <div>
-                <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Cơ sở dữ liệu SQLite</div>
+                <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>SQLite Database</div>
                 <div className="mono" style={{ fontSize: '0.9rem', wordBreak: 'break-all', marginTop: '0.25rem' }}>
                   {preflight?.sqlite_db_path || 'app/attendance.db'}
                 </div>
@@ -165,29 +438,29 @@ export const Settings: React.FC = () => {
           </div>
 
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.5rem' }}>
-            <h4 style={{ fontWeight: 600, marginBottom: '0.75rem', fontSize: '0.95rem' }}>Trạng thái mô hình AI:</h4>
+            <h4 style={{ fontWeight: 600, marginBottom: '0.75rem', fontSize: '0.95rem' }}>AI Model Status:</h4>
             <ul style={{ listStyleType: 'disc', paddingLeft: '1.5rem', fontSize: '0.875rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-              <li>Mô hình trích xuất Embedding: <strong>InsightFace (Buffalo_L)</strong></li>
-              <li>Mô hình Chống Giả Mạo: <strong>MiniFASNet (ONNX)</strong></li>
-              <li>Trạng thái PAD Model: <span className="badge badge-present" style={{ height: '18px' }}>{preflight?.liveness_enabled ? 'ĐANG HOẠT ĐỘNG' : 'TẮT'}</span></li>
+              <li>Face Embedding Model: <strong>InsightFace (Buffalo_L)</strong></li>
+              <li>Anti-Spoofing Model: <strong>MiniFASNet (ONNX)</strong></li>
+              <li>PAD Model Status: <span className="badge badge-present" style={{ height: '18px' }}>{preflight?.liveness_enabled ? 'ACTIVE' : 'DISABLED'}</span></li>
             </ul>
           </div>
         </div>
       )}
 
-      {/* Tab 2: Kiểm tra toàn vẹn */}
+      {/* Tab 2: Integrity Check */}
       {activeTab === 'integrity' && (
         <div className="zuzo-card" style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 className="zuzo-card-title" style={{ marginBottom: 0 }}>Đối Soát Đồng Bộ Dữ Liệu</h3>
+            <h3 className="zuzo-card-title" style={{ marginBottom: 0 }}>Data Synchronization Verification</h3>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               {integrity && (
                 <button onClick={handleCopyIntegrityReport} className="btn" style={{ gap: '0.35rem' }}>
-                  <Clipboard size={16} /> Sao chép JSON
+                  <Clipboard size={16} /> Copy JSON
                 </button>
               )}
               <button onClick={handleRunIntegrityCheck} className="btn btn-primary" style={{ gap: '0.35rem' }} disabled={isLoading}>
-                {isLoading ? 'Đang kiểm tra...' : 'Bắt đầu kiểm tra toàn vẹn'}
+                {isLoading ? 'Checking...' : 'Run Integrity Check'}
               </button>
             </div>
           </div>
@@ -197,20 +470,20 @@ export const Settings: React.FC = () => {
               {integrity.ok ? (
                 <div style={{ backgroundColor: 'var(--success-bg)', border: '1px solid rgba(19, 115, 51, 0.2)', color: 'var(--success)', borderRadius: '8px', padding: '1rem', display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
                   <CheckCircle size={20} />
-                  <strong>Dữ liệu đồng bộ hoàn hảo! Không phát hiện điểm sai lệch nào giữa cơ sở dữ liệu SQLite, Face DB và thư mục ảnh.</strong>
+                  <strong>Data is fully synchronized! No discrepancies found between SQLite, Face DB, and image directories.</strong>
                 </div>
               ) : (
                 <div style={{ backgroundColor: 'var(--danger-bg)', border: '1px solid rgba(197, 34, 31, 0.2)', color: 'var(--danger)', borderRadius: '8px', padding: '1rem', display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
                   <ShieldAlert size={20} />
-                  <strong>Phát hiện điểm sai lệch dữ liệu! Vui lòng đối soát các nhóm lỗi bên dưới.</strong>
+                  <strong>Data discrepancies detected! Please review the issue categories below.</strong>
                 </div>
               )}
 
-              {/* Danh sách lỗi chi tiết */}
+              {/* Detailed error lists */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 {integrity.students_missing_face_embeddings.length > 0 && (
                   <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '1rem' }}>
-                    <div style={{ fontWeight: 600, color: 'var(--danger)', fontSize: '0.875rem' }}>Sinh viên có tên trong SQLite nhưng thiếu vector khuôn mặt (db.pkl):</div>
+                    <div style={{ fontWeight: 600, color: 'var(--danger)', fontSize: '0.875rem' }}>Students in SQLite missing face embeddings (db.pkl):</div>
                     <ul className="mono" style={{ listStyleType: 'square', paddingLeft: '1.5rem', marginTop: '0.5rem', fontSize: '0.8rem' }}>
                       {integrity.students_missing_face_embeddings.map((s, idx) => <li key={idx}>{s}</li>)}
                     </ul>
@@ -219,7 +492,7 @@ export const Settings: React.FC = () => {
 
                 {integrity.face_embeddings_missing_students.length > 0 && (
                   <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '1rem' }}>
-                    <div style={{ fontWeight: 600, color: 'var(--warning)', fontSize: '0.875rem' }}>Vector khuôn mặt trong db.pkl mồ côi (không gán cho sinh viên nào):</div>
+                    <div style={{ fontWeight: 600, color: 'var(--warning)', fontSize: '0.875rem' }}>Orphaned face embeddings in db.pkl (not assigned to any student):</div>
                     <ul className="mono" style={{ listStyleType: 'square', paddingLeft: '1.5rem', marginTop: '0.5rem', fontSize: '0.8rem' }}>
                       {integrity.face_embeddings_missing_students.map((s, idx) => <li key={idx}>{s}</li>)}
                     </ul>
@@ -228,7 +501,7 @@ export const Settings: React.FC = () => {
 
                 {integrity.missing_raw_dirs.length > 0 && (
                   <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '1rem' }}>
-                    <div style={{ fontWeight: 600, color: 'var(--warning)', fontSize: '0.875rem' }}>Thiếu thư mục ảnh raw trên ổ đĩa:</div>
+                    <div style={{ fontWeight: 600, color: 'var(--warning)', fontSize: '0.875rem' }}>Missing raw image directories on disk:</div>
                     <ul className="mono" style={{ listStyleType: 'square', paddingLeft: '1.5rem', marginTop: '0.5rem', fontSize: '0.8rem' }}>
                       {integrity.missing_raw_dirs.map((s, idx) => <li key={idx}>{s}</li>)}
                     </ul>
@@ -238,7 +511,7 @@ export const Settings: React.FC = () => {
             </div>
           ) : (
             <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)', border: '1px dashed var(--border)', borderRadius: '8px' }}>
-              Bấm nút "Bắt đầu kiểm tra toàn vẹn" phía trên để phân tích so khớp cơ sở dữ liệu.
+              Click "Run Integrity Check" above to verify database and face embedding consistency.
             </div>
           )}
         </div>
@@ -247,17 +520,17 @@ export const Settings: React.FC = () => {
       {/* Tab 3: Audit Logs */}
       {activeTab === 'audit' && (
         <div className="zuzo-card" style={{ marginBottom: 0 }}>
-          <h3 className="zuzo-card-title">Lịch Sử Thao Tác Hệ Thống</h3>
+          <h3 className="zuzo-card-title">System Audit History</h3>
           
           <div className="table-container" style={{ maxHeight: '450px' }}>
             <table className="zuzo-table">
               <thead>
                 <tr>
-                  <th>Thời gian</th>
-                  <th>Hành động</th>
-                  <th>Đối tượng</th>
-                  <th>Người thực hiện</th>
-                  <th style={{ textAlign: 'right' }}>Kết quả</th>
+                  <th>Timestamp</th>
+                  <th>Action</th>
+                  <th>Target</th>
+                  <th>Actor</th>
+                  <th style={{ textAlign: 'right' }}>Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -278,12 +551,12 @@ export const Settings: React.FC = () => {
                 ))}
                 {auditLogs.length === 0 && !isLoading && (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>Chưa có nhật ký hoạt động.</td>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>No audit logs recorded yet.</td>
                   </tr>
                 )}
                 {isLoading && (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', padding: '2rem' }}>Đang tải nhật ký...</td>
+                    <td colSpan={5} style={{ textAlign: 'center', padding: '2rem' }}>Loading audit logs...</td>
                   </tr>
                 )}
               </tbody>

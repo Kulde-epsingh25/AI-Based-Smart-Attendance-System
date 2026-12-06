@@ -7,4 +7,4 @@ def can_finalize_capture(valid_count):
 
 
 def capture_progress_text(valid_count):
-    return f"Hop le phien nay: {valid_count}/{MIN_CAPTURE_IMAGES} (khuyen nghi {RECOMMENDED_CAPTURE_IMAGES})"
+    return f"Valid in this session: {valid_count}/{MIN_CAPTURE_IMAGES} (recommended {RECOMMENDED_CAPTURE_IMAGES})"

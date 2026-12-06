@@ -67,7 +67,7 @@ class ClassRepository:
         """Get all students in a class."""
         conn = get_connection()
         query = """
-            SELECT s.mssv, s.full_name, s.db_key
+            SELECT s.id, s.mssv, s.full_name, s.db_key, s.joining_date
             FROM students s
             JOIN class_students cs ON s.id = cs.student_id
             WHERE cs.class_id = ?

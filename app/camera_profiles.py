@@ -21,7 +21,7 @@ DEFAULT_CAMERA_PROFILE = "smooth"
 CAMERA_PROFILES = {
     "smooth": CameraProfile(
         name="smooth",
-        label="Mượt nhất (640x360, 60 FPS)",
+        label="Smooth (640x360, 60 FPS)",
         width=640,
         height=360,
         fps=60,

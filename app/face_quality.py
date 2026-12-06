@@ -10,13 +10,13 @@ MIN_SHARPNESS = 80.0
 MIN_FACE_SIZE = 80
 
 REASON_MESSAGES = {
-    "OK": "Anh hop le",
-    "NO_FACE": "Khong thay khuon mat",
-    "MULTIPLE_FACES": "Chi duoc co 1 khuon mat trong khung hinh",
-    "TOO_DARK": "Anh qua toi",
-    "TOO_BRIGHT": "Anh qua sang",
-    "BLURRY": "Anh bi mo",
-    "FACE_TOO_SMALL": "Khuon mat qua xa camera",
+    "OK": "Valid photo",
+    "NO_FACE": "No face detected",
+    "MULTIPLE_FACES": "Only one face allowed in frame",
+    "TOO_DARK": "Image is too dark",
+    "TOO_BRIGHT": "Image is too bright",
+    "BLURRY": "Image is blurry",
+    "FACE_TOO_SMALL": "Face is too far from camera",
 }
 
 

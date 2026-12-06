@@ -389,12 +389,12 @@ div[data-testid="column"] button:has(div:contains("Export CSV")) {
     color: var(--on-surface) !important;
     border: 1px solid var(--outline-variant) !important;
 }
-div[data-testid="column"] button:has(div:contains("Xoá bảng")) {
+div[data-testid="column"] button:has(div:contains("Clear Table")) {
     background-color: rgba(198, 69, 69, 0.04) !important;
     color: var(--error) !important;
     border: 1px solid rgba(198, 69, 69, 0.15) !important;
 }
-div[data-testid="column"] button:has(div:contains("Xoá bảng")):hover {
+div[data-testid="column"] button:has(div:contains("Clear Table")):hover {
     background-color: rgba(198, 69, 69, 0.08) !important;
     border-color: var(--error) !important;
 }

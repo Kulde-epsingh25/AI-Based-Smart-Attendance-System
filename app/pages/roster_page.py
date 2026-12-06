@@ -22,33 +22,33 @@ def render_roster_tab(student_service: StudentService, user_role, db_keys):
     """Renders the Roster tab to set up class students."""
     selected_class_id = st.session_state.get("selected_class_id")
     if selected_class_id is not None:
-        st.caption("Trước khi mở camera điểm danh, hãy dùng danh sách default hoặc upload roster.")
+        st.caption("Before opening the attendance camera, load the default roster or upload a roster file.")
         
         # Use default roster button
-        if st.button("Dùng danh sách default 30 sinh viên", key="btn_default_roster", use_container_width=True):
+        if st.button("Load Default 30-Student Roster", key="btn_default_roster", use_container_width=True):
             if not can_perform(user_role, "roster.import"):
-                st.warning("Vai trò hiện tại không có quyền cập nhật roster.")
+                st.warning("Your current role does not have permission to update the roster.")
                 return
                 
             existing_faces = set(db_keys) if db_keys else set()
             added, skipped = student_service.ensure_default_roster(
                 selected_class_id, existing_faces
             )
-            st.success(f"Đã sẵn sàng danh sách default: {added} SV, bỏ qua {skipped}")
+            st.success(f"Default roster ready: {added} students added, {skipped} skipped.")
             st.rerun()
             
         # Download sample template
         st.download_button(
-            label="Tải file CSV mẫu",
+            label="Download Sample CSV",
             data=get_sample_csv(),
-            file_name="danh_sach_mau.csv",
+            file_name="sample_roster.csv",
             mime="text/csv",
             use_container_width=True
         )
         
         # Roster file uploader
         uploaded_file = st.file_uploader(
-            "CSV hoặc XLSX", type=["csv", "xlsx"],
+            "CSV or XLSX", type=["csv", "xlsx"],
             key="roster_uploader", label_visibility="collapsed"
         )
         
@@ -67,16 +67,16 @@ def render_roster_tab(student_service: StudentService, user_role, db_keys):
                     st.dataframe(roster_df.head(3), use_container_width=True, hide_index=True)
                     if st.button("Import", key="btn_import", use_container_width=True):
                         if not can_perform(user_role, "roster.import"):
-                            st.warning("Vai trò hiện tại không có quyền import roster.")
+                            st.warning("Your current role does not have permission to import rosters.")
                             return
                             
                         existing_faces = set(db_keys) if db_keys else set()
                         added, skipped = student_service.upload_roster(
                             selected_class_id, roster_df, existing_faces
                         )
-                        st.success(f"+{added} SV, bỏ qua {skipped}")
+                        st.success(f"+{added} students added, {skipped} skipped.")
                         st.rerun()
             except Exception as e:
-                st.error(f"Lỗi: {e}")
+                st.error(f"Error: {e}")
     else:
-        st.caption("Tạo hoặc chọn lớp trước.")
+        st.caption("Create or select a class first.")

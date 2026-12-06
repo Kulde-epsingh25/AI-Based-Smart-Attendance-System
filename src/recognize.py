@@ -354,12 +354,15 @@ def scale_bbox_to_frame(bbox, scale, frame_shape):
     )
 
 
-def _find_nearest_tracker(cx, cy):
-    """Find the closest existing tracker to a face center."""
+def _find_nearest_tracker(cx, cy, exclude_ids=None):
+    """Find the closest existing unmatched tracker to a face center."""
+    excluded = exclude_ids or set()
     with _tracker_lock:
         best_tracker = None
         best_dist = float('inf')
         for tracker in face_trackers:
+            if tracker.id in excluded:
+                continue
             dist = np.sqrt((tracker.cx - cx) ** 2 + (tracker.cy - cy) ** 2)
             if dist < best_dist:
                 best_dist = dist
@@ -376,16 +379,19 @@ def _cleanup_trackers():
         face_trackers = [t for t in face_trackers if not t.is_expired()]
 
 
-def _get_attended_set(class_id):
+def _get_attended_set(class_id, subject_id=None):
     """Get attended set with caching (refresh every 2 seconds)."""
-    global _attended_cache, _attended_cache_time
+    global _attended_cache, _attended_cache_time, _attended_cache_key
     now = time.time()
-    if now - _attended_cache_time > 2.0:
+    cache_key = (class_id, subject_id)
+    prev_key = globals().get("_attended_cache_key")
+    if prev_key != cache_key or (now - _attended_cache_time > 2.0):
         if class_id is not None:
-            _attended_cache = get_attended_today_for_class(class_id)
+            _attended_cache = get_attended_today_for_class(class_id, subject_id=subject_id)
         else:
             _attended_cache = set()
         _attended_cache_time = now
+        _attended_cache_key = cache_key
     return _attended_cache
 
 
@@ -460,6 +466,7 @@ def process_frame(
     deadline_minute=0,
     respect_skip=True,
     frame_scale=None,
+    subject_id=None,
 ):
     global frame_counter
     frame_counter += 1
@@ -469,7 +476,7 @@ def process_frame(
     _cleanup_trackers()
 
     # Get already-attended set
-    attended = _get_attended_set(class_id)
+    attended = _get_attended_set(class_id, subject_id=subject_id)
 
     # Skip frames for performance
     if respect_skip and frame_counter % SKIP_FRAMES != 0:
@@ -511,10 +518,10 @@ def process_frame(
             if w <= 0 or h <= 0:
                 continue
 
-            # Find or create tracker
+            # Find or create tracker (excluding trackers already claimed in this frame)
             with _tracker_lock:
-                tracker = _find_nearest_tracker(cx, cy)
-                if tracker and tracker.id not in matched_tracker_ids:
+                tracker = _find_nearest_tracker(cx, cy, exclude_ids=matched_tracker_ids)
+                if tracker is not None:
                     tracker.update_position(cx, cy)
                     matched_tracker_ids.add(tracker.id)
                 else:
@@ -635,7 +642,8 @@ def process_frame(
                     if class_id is not None:
                         logged, status = log_attendance(confirmed, class_id,
                                                         decision.confidence,
-                                                        deadline_hour, deadline_minute)
+                                                        deadline_hour, deadline_minute,
+                                                        subject_id=subject_id)
                         if logged:
                             event_liveness = liveness_gate.result if liveness_gate else None
                             pad_details = event_liveness.details.get("pad") if event_liveness else None

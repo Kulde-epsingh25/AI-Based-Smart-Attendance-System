@@ -1,0 +1,8 @@
+id,scenario,samples,mean_ms,p50_ms,p95_ms,p99_ms,errors
+API-01,Login,30,221.45,216.65,238.45,248.21,0
+API-02,Dashboard Overview,30,93.18,88.75,109.0,111.83,0
+API-03,Student Search,30,8.39,4.68,24.27,25.53,0
+API-04,Attendance Retrieval,30,15.47,8.83,31.52,32.11,0
+API-05,Attendance Marking (Write),30,32.55,24.71,48.83,49.61,0
+API-06,Report Export,30,61.54,56.56,77.93,79.3,0
+API-07,Unauthorized Request (RBAC 403),30,11.44,8.2,26.86,28.21,0

@@ -1,189 +1,198 @@
-# Face Attendance
+# AI-Based Smart Attendance System
 
-**Realtime face-recognition attendance with class-scoped identity matching and passive anti-spoofing.**
+**Realtime face-recognition attendance with class- and subject-scoped identity matching, MiniFASNet passive anti-spoofing, interactive student calendars, leave workflow, and role-based Admin / Teacher / Student portals.**
 
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?style=for-the-badge&logo=fastapi&logoColor=white)
-![React](https://img.shields.io/badge/React-Frontend-61DAFB?style=for-the-badge&logo=react&logoColor=0B1220)
+![React](https://img.shields.io/badge/React-TypeScript-61DAFB?style=for-the-badge&logo=react&logoColor=0B1220)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-Inference-005CED?style=for-the-badge&logo=onnx&logoColor=white)
-![Liveness](https://img.shields.io/badge/Liveness-Passive_PAD-ce1628?style=flat-square)
+![Liveness](https://img.shields.io/badge/Liveness-MiniFASNetV2_PAD-ce1628?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
 ---
 
-A face-recognition attendance system with a Python API backend, a React frontend, and a native OpenCV camera flow. The project focuses on stable class-scoped recognition, one attendance record per student per day, and passive PAD/liveness checks for anti-spoofing.
+## System Overview
 
-## System Snapshot
-
-| Layer | What it does | Main files |
+| Layer | Responsibility | Key Files |
 | --- | --- | --- |
-| Recognition engine | Detects, embeds, tracks, votes, and logs attendance decisions | `src/recognize.py` |
-| Liveness gate | Runs passive PAD and fuses liveness decisions | `src/liveness.py`, `src/pad/` |
-| API adapter | Exposes classes, roster, attendance, camera, and event endpoints | `app/api.py` |
-| React console | Operator UI for live attendance and review workflows | `frontend/src/` |
-| Data layer | Stores students, classes, attendance, audit, and recognition events | `repositories/`, `app/database.py` |
+| Recognition & Multi-Face Engine | InsightFace `buffalo_l` embeddings, per-face spatial tracking (supports 5+ simultaneous people), temporal voting, attendance logging | `src/recognize.py`, `src/face_model.py` |
+| Anti-Spoofing (PAD) | Passive liveness detection via MiniFASNetV2 ONNX (`2.7×` crop margin), median temporal voting, replay/print scoring | `src/liveness.py`, `src/pad/minifasnet_onnx.py` |
+| Backend API & Security | FastAPI REST adapter, HMAC-SHA256 signed session tokens, role guards, browser webcam frame processing, file streaming | `app/api.py`, `app/auth.py`, `app/user_store.py` |
+| Business Services | Subjects, holidays/events, student calendars, leave attachments & approvals, admin user governance, cumulative reports | `services/calendar_service.py`, `services/leave_service.py`, `services/admin_service.py`, `services/report_service.py` |
+| Persistence Layer | SQLite schema, automated migrations, repository CRUD, audit logs, and backup utilities | `app/database.py`, `repositories/` |
+| Web Frontend | React + TypeScript + Vite portals for Admin, Teacher, and Student with browser webcam live attendance & inline document viewer | `frontend/src/` |
 
-## Key Features
+---
 
-- Face recognition with InsightFace `buffalo_l` and ONNX Runtime.
-- Class-scoped recognition candidate filtering to reduce false matches from students outside the selected class.
-- Realtime face tracking with spatial trackers, temporal voting, and a cache of today's attendance records.
-- Anti-spoofing with MiniFASNet ONNX passive PAD, median voting, and early-exit decisions for clearly live or clearly spoof samples.
-- SQLite recognition event logs with confidence, distance, gap, liveness label, live/print/replay/spoof scores, and attendance logging status.
-- React/Vite UI for dashboard, classes, enrollment, live attendance, events, reports, and settings.
-- Legacy Streamlit UI remains available for existing workflows.
-- UI typography uses `Be Vietnam Pro` for reliable Vietnamese text rendering.
+## Role-Based Use Cases
 
+### Admin Portal (`/dashboard`, `/classes`, `/enrollment`, `/live`, `/events`, `/reports`, `/leaves`, `/settings`)
+- **User & Role Governance (`Settings → Users & Roles`)**: Create `Teacher` or `Admin` accounts, search/filter all users (`admin`, `teacher`, `student`), suspend/reactivate accounts, and reset forgotten passwords for teachers or students.
+- **Institution Overview (`Dashboard`)**: Cross-class KPIs (classes, subjects, active teachers, face enrollment coverage %, pending leave requests, and `< 75%` defaulters across branches).
+- **Class Lifecycle & System Hygiene**: Create/delete classes, clear same-day attendance, inspect system audit logs (`/api/audit/logs`), and run database/face-embedding integrity checks (`/api/integrity/check`).
 
-## Technology Stack
+### Teacher Portal (`/dashboard`, `/classes`, `/enrollment`, `/live`, `/events`, `/reports`, `/leaves`)
+- **Classes vs. Teacher-Defined Subjects**: Organize classes (student groups such as `CSE`, `IT`) separately from academic **Subjects** (`subject_name`, `subject_code`, `teacher_name`). Multiple subjects in the same class can record attendance on the same day.
+- **Roster & Joining Dates**: Bulk import `.csv`/`.xlsx` rosters, add individual students with `joining_date`, edit joining dates inline, remove students, enroll face photos directly from the browser webcam, and inspect any student's calendar.
+- **Holidays & Campus Events**: Publish institution-wide or class-specific `HOLIDAY` (automatically excluded from `ABSENT` counts) and `EVENT` entries.
+- **Live Attendance Console (Browser Webcam)**: Streams `1280×720` browser webcam frames, overlays live bounding boxes and PAD liveness verdicts, and marks multiple students simultaneously in a single frame.
+- **Daily Manual Override & Cumulative Reports (`Reports`)**: Switch between **Daily Session** (adjust `PRESENT`/`LATE`/`ABSENT` for any date and subject with audit trail) and **Cumulative Date-Range & Defaulters (`< 75%`)** reports with CSV export.
+- **Leave Approvals with Inline Preview (`Leave Requests`)**: Preview student proof attachments (`PDF`, images, `.txt`) inside an inline modal without downloading, then `APPROVE` (converting missed dates to `ON_LEAVE`) or `REJECT` with remarks.
 
-| Area | Technology |
-| --- | --- |
-| Backend | Python, FastAPI, SQLite |
-| Camera | Native OpenCV window |
-| Recognition | InsightFace `buffalo_l`, ONNX Runtime |
-| Anti-spoofing | MiniFASNet ONNX passive PAD |
-| Frontend | React, TypeScript, Vite |
-| UI font | Be Vietnam Pro, JetBrains Mono |
-| Testing | pytest, ESLint, Vite build |
+### Student Portal (`/student` — Self-Only Isolation)
+- **Roll No. Login & Password Management**: Students sign in using their Roll No. (`mssv`) as both username and initial password (auto-provisioned cleanly on first login with bcrypt), and can update their password anytime. All staff/admin endpoints reject student tokens (`403 Forbidden`).
+- **Interactive Attendance Calendar (`Joining Date → Today`)**: Color-coded monthly calendar showing `PRESENT`, `LATE`, `PARTIAL`, `ON_LEAVE`, `ABSENT`, `HOLIDAY`, `EVENT`, `WEEKEND`, and `NO_SESSION` for every day since joining, with day-level click inspection.
+- **Subject Analytics & 75% Planner**: Anytime subject and date-range filters, **Recovery / Safe-Margin Planner** (`Attend next N sessions to reach 75%` / `Can miss up to M sessions`), printable view, and CSV export.
+- **Leave Applications & Holiday Noticeboard**: Apply for leave (`MEDICAL`, `DUTY`, `ACADEMIC`, `PERSONAL`) with proof file attachments (up to 5 MB), preview uploaded files, withdraw `PENDING` leaves, and check upcoming holidays & campus events.
+
+---
 
 ## Project Structure
 
 ```text
-Face_attendance/
-|-- app/                  # API, Streamlit UI, camera runners, config
-|   |-- api.py            # FastAPI adapter
-|   |-- config.py         # Thresholds, camera, and liveness config
-|   |-- native_camera.py  # Native camera process management
-|   `-- pages/            # Streamlit pages
-|-- frontend/             # React + TypeScript + Vite UI
-|-- services/             # Service layer
-|-- repositories/         # SQLite repositories
-|-- src/                  # Recognition, liveness, PAD, rPPG, evaluation
-|   |-- recognize.py      # Realtime recognition, tracking, and voting
-|   |-- liveness.py       # Liveness/PAD gate
-|   `-- pad/              # MiniFASNet ONNX wrapper
-|-- scripts/              # Migration, evaluation, and export tools
-|-- tests/                # Automated tests
-|-- models/               # Local model files
-`-- data/                 # Runtime embeddings and data
+AI-Based-Smart-Attendance-System/
+|-- app/
+|   |-- api.py                      # FastAPI REST endpoints & HMAC token verification
+|   |-- auth.py                     # Role permission matrix & bcrypt helpers
+|   |-- config.py                   # Recognition, camera & PAD thresholds
+|   |-- database.py                 # SQLite schema, safe migrations, legacy helpers
+|   |-- user_store.py               # User auth, student Roll No. provisioning & password changes
+|   |-- add_face.py                 # Capture preprocessing & InsightFace embedding extraction
+|   `-- face_quality.py             # Quality checks for browser/native enrollment frames
+|-- frontend/
+|   |-- src/
+|   |   |-- components/
+|   |   |   |-- AppShell.tsx        # Role-aware navigation sidebar & header
+|   |   |   |-- AttendanceCalendar.tsx
+|   |   |   `-- AttachmentPreviewModal.tsx
+|   |   |-- context/                # Auth & app state providers
+|   |   `-- pages/                  # Login, Dashboard, Classes, Enrollment, LiveAttendance, Events, Reports, Leaves, Settings, StudentPortal
+|   `-- package.json
+|-- services/                       # Domain services (admin, calendar, leave, report, attendance, class, student, recognition, audit)
+|-- repositories/                   # SQLite repository layer
+|-- src/
+|   |-- recognize.py                # Realtime multi-face tracker, voting & liveness gate
+|   |-- liveness.py                 # Passive PAD & optional rPPG decision fusion
+|   `-- pad/minifasnet_onnx.py      # 2.7x crop MiniFASNetV2 ONNX wrapper
+|-- scripts/                        # Maintenance, migration, calibration & evaluation utilities
+|-- tests/                          # Automated pytest suite (API, roles, calendar, leaves, PAD, multi-face)
+|-- docs/                           # Technical design notes
+|-- models/                         # Place local PAD/InsightFace models here (gitignored)
+`-- data/                           # SQLite runtime artifacts, raw/processed faces, db.pkl, leave attachments (gitignored)
 ```
 
-## Installation
+---
 
-### Backend
+## Installation & Setup
 
-```bash
-python -m venv venv
-venv\Scripts\activate
+### 1. Python Backend
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Place the PAD model at:
+Download/place the passive anti-spoofing ONNX model (`2.7_80x80_MiniFASNetV2.onnx`) at:
 
 ```text
 models/pad/minifasnet.onnx
 ```
 
-Or override the model path:
+Or override with `PAD_MODEL_PATH`:
 
-```bash
-set PAD_MODEL_PATH=C:\path\to\minifasnet.onnx
+```powershell
+$env:PAD_MODEL_PATH = "C:\path\to\minifasnet.onnx"
 ```
 
-### Frontend
+### 2. React Frontend
 
-```bash
+```powershell
 cd frontend
 npm install
 ```
 
-## Running The App
+---
 
-### API Backend
+## Running the System
 
-```bash
-python run_api.py
+### Start API Backend (`http://127.0.0.1:8000`)
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.api:app --host 127.0.0.1 --port 8000
 ```
 
-### React Frontend
+(Or `python run_api.py`.)
 
-```bash
+### Start React Frontend (`http://localhost:5173`)
+
+```powershell
 cd frontend
-npm run dev
+npm run dev -- --port 5173 --strictPort
 ```
 
-### Legacy Streamlit UI
+---
 
-```bash
-streamlit run app/main.py
-```
+## Default Accounts
 
-## Demo Accounts
-
-The app seeds two default demo users on startup:
-
-| Role | Username | Password | Purpose |
+| Role | Username | Initial Password | Access Scope |
 | --- | --- | --- | --- |
-| Admin | `admin` | `admin123` | Full system administration |
-| Teacher | `teacher` | `teacher123` | Attendance and class operation |
+| Admin | `admin` | `admin123` | User/role governance, classes, system settings, audit logs & all teacher controls |
+| Teacher | `teacher` | `teacher123` | Subjects, rosters, holidays, live attendance, manual overrides, reports & leave review |
+| Student | Roll No. (e.g. `12311087`) | Roll No. (auto-provisioned on first login) | Self-only attendance calendar, subject analytics, leave submission & notices |
 
-These credentials can be overridden with environment variables:
+Override seeded staff credentials and token signing secret via environment variables:
 
-```bash
-set ATTENDANCE_ADMIN_USERNAME=admin
-set ATTENDANCE_ADMIN_PASSWORD=admin123
-set ATTENDANCE_TEACHER_USERNAME=teacher
-set ATTENDANCE_TEACHER_PASSWORD=teacher123
+```powershell
+$env:ATTENDANCE_ADMIN_USERNAME = "admin"
+$env:ATTENDANCE_ADMIN_PASSWORD = "admin123"
+$env:ATTENDANCE_TEACHER_USERNAME = "teacher"
+$env:ATTENDANCE_TEACHER_PASSWORD = "teacher123"
+$env:ATTENDANCE_TOKEN_SECRET = "change-this-in-production"
 ```
 
-## Basic Workflow
+---
 
-1. Create or select a class.
-2. Import the student roster.
-3. Enroll face images for each student.
-4. Build or reload embeddings.
-5. Open Live Attendance and start the native camera.
-6. Review recognition logs in Events and export attendance reports in Reports.
-
-## Important Configuration
+## Configuration Reference (`app/config.py`)
 
 | Variable | Default | Purpose |
 | --- | ---: | --- |
-| `RECOGNITION_THRESHOLD` | `0.35` | Strong recognition threshold |
-| `REVIEW_THRESHOLD` | `0.45` | Identity review zone |
-| `CONFIDENCE_GAP` | `0.05` | Minimum top-1 vs. top-2 distance gap |
-| `VOTE_WINDOW` | `2` | Number of frames required to confirm identity |
-| `LIVENESS_ENABLED` | `true` | Enables or disables the liveness gate |
-| `PASSIVE_PAD_ENABLED` | `true` | Enables or disables MiniFASNet PAD |
-| `PAD_VOTING_WINDOW` | `3` | Number of PAD samples retained for median voting |
-| `RPPG_ENABLED` | `false` | rPPG is disabled by default to prioritize speed |
+| `RECOGNITION_THRESHOLD` | `0.35` | Strong cosine distance match threshold |
+| `REVIEW_THRESHOLD` | `0.45` | Ambiguous identity review zone |
+| `CONFIDENCE_GAP` | `0.05` | Minimum distance gap between top-1 and top-2 match |
+| `VOTE_WINDOW` | `2` | Consistent frames required before marking attendance |
+| `MATCH_DISTANCE_PX` | `150` | Maximum tracker association distance for multi-face frames |
+| `LIVENESS_ENABLED` | `true` | Enables fail-closed anti-spoofing gate |
+| `PASSIVE_PAD_ENABLED` | `true` | Enables MiniFASNetV2 ONNX passive PAD |
+| `PAD_MARGIN_RATIO` | `2.7` | Face crop expansion ratio calibrated for MiniFASNetV2 |
+| `PAD_THRESHOLD` | `0.70` | Minimum fused PAD live score |
+| `PAD_VOTING_WINDOW` | `3` | Median PAD smoothing window |
+| `RPPG_ENABLED` | `false` | Optional pulse liveness (disabled by default for latency) |
 
-## Testing
+---
 
-Run the Python test suite:
+## Testing & Verification
 
-```bash
-pytest -q
+Run the full Python test suite (isolated temporary SQLite databases & attachments):
+
+```powershell
+$env:MPLCONFIGDIR = "$env:TEMP\mplconfig_test"
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-Build the frontend:
+Run frontend type-check, ESLint (zero warnings allowed), and production Vite build:
 
-```bash
+```powershell
 cd frontend
+npx tsc -b --noEmit
+npx eslint . --max-warnings=0
 npm run build
 ```
 
-Frontend linting currently reports existing issues in code that has not been refactored yet:
-
-```bash
-cd frontend
-npm run lint
-```
+---
 
 ## Operational Notes
 
-- `NEED_REVIEW` means the identity match is not strong enough yet. It is not a spoof verdict.
-- PAD/liveness only allows attendance logging after recognition is `ACCEPT` and the liveness gate allows it.
-- Spoof and unknown cases do not create attendance rows. They only create recognition events for audit and tuning.
-- In different lighting or camera environments, use Events to inspect `live_score`, `spoof_score`, `distance`, and `gap`, then tune thresholds if needed.
+- `NEED_REVIEW` indicates a low-confidence recognition match; it is logged as a telemetry event and does not mark attendance or imply a spoof attack.
+- Attendance is marked only when recognition is `ACCEPT`, passive PAD passes (`liveness_gate.allowed`), and temporal voting confirms identity.
+- Holidays marked as `HOLIDAY` and teacher-approved leaves (`APPROVED`) exclude missed dates from unexcused `ABSENT` penalties.

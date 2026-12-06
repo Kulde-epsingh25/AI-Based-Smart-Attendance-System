@@ -30,7 +30,9 @@ To harden single-frame model predictions, the pipeline layers three safeguards:
 
 1. **Median Temporal Voting**:
    Applies median filtering over the last 3-5 frames per tracked face (`PAD_VOTING_WINDOW`) to suppress transient frame noise.
-2. **Three-State Decision Policy**:
+2. **Calibrated Crop Margin (`PAD_MARGIN_RATIO = 2.7`)**:
+   Uses a `2.7×` square face crop resize to `80×80` matching `2.7_80x80_MiniFASNetV2.onnx` (`models/pad/minifasnet.onnx`), plus fail-closed `LIVENESS_ENABLED` rejection if the model file is unavailable.
+3. **Three-State Decision Policy**:
    - Classifies each detection into `LIVE` (eligible for attendance), `SPOOF` (rejected immediately), or `UNCERTAIN` (held for review / optional challenge).
    - Active challenges (blink/head movement) can be enabled selectively for `UNCERTAIN` cases without slowing down clear `LIVE` users.
 3. **Full Event & Score Auditing**:

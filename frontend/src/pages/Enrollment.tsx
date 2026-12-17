@@ -251,7 +251,7 @@ export const Enrollment: React.FC = () => {
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setError('Browser webcam access is unavailable. Please use Chrome/Edge on localhost.');
+      setError('Browser webcam access is unavailable. Please use Chrome/Edge over HTTPS or localhost.');
       return;
     }
 

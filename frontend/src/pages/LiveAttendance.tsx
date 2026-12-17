@@ -297,7 +297,7 @@ export const LiveAttendance: React.FC = () => {
   const handleStartCamera = async () => {
     if (!selectedClassId) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Browser webcam access is unavailable. Please use Chrome/Edge on localhost.');
+      setCameraError('Browser webcam access is unavailable. Please use Chrome/Edge over HTTPS or localhost.');
       return;
     }
 

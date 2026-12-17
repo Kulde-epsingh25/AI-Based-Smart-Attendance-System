@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp, getErrorMessage } from '../context/useApp';
+import { API_BASE_URL } from '../config';
 import {
   AttendanceCalendar,
   type CalendarPayload,
@@ -171,7 +172,6 @@ interface InstNoticeItem {
 }
 
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const API_BASE_URL = 'http://127.0.0.1:8000';
 
 const formatIsoDate = (d: Date): string => {
   const year = d.getFullYear();
@@ -437,7 +437,7 @@ export const StudentPortal: React.FC = () => {
 
   const handleStartSelfFaceEnroll = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setFaceEnrollMsg({ type: 'error', text: 'Browser camera is unavailable. Please use Chrome/Edge on localhost.' });
+      setFaceEnrollMsg({ type: 'error', text: 'Browser camera is unavailable. Please use Chrome/Edge over HTTPS or localhost.' });
       return;
     }
     setFaceEnrollMsg(null);

@@ -31,11 +31,15 @@ node_modules/
 # Data and Models
 data/
 backups/
-models/
+models/*
+!models/pad/
+models/pad/*
+!models/pad/minifasnet.onnx
 models/*.h5
 models/*.pkl
 models/*.pb
 *.onnx
+!models/pad/minifasnet.onnx
 
 # SQLite
 *.db

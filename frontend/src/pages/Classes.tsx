@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp, getErrorMessage } from '../context/useApp';
+import { API_BASE_URL } from '../config';
 import { Plus, Trash2, Download, Upload, Check, X, Users, UserX, BookOpen, Calendar as CalendarIcon, Sun } from 'lucide-react';
 import { AttendanceCalendar, type CalendarEventItem } from '../components/AttendanceCalendar';
 import type { StudentAttendanceResponse } from './StudentPortal';
@@ -371,7 +372,7 @@ export const Classes: React.FC = () => {
     const activeToken = localStorage.getItem('token');
 
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/classes/${selectedClassId}/roster/import`, {
+      const res = await fetch(`${API_BASE_URL}/api/classes/${selectedClassId}/roster/import`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${activeToken}`

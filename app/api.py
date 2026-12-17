@@ -128,10 +128,17 @@ from app.face_quality import assess_capture_frame
 
 app = FastAPI(title="Face Attendance API Adapter", version="1.0.0")
 
-# Configure CORS so the React frontend can connect
+# Configure CORS from CORS_ALLOW_ORIGINS env (comma-separated) or allow all locally
+_raw_cors_origins = os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
+_cors_origins = (
+    [origin.strip().rstrip("/") for origin in _raw_cors_origins.split(",") if origin.strip()]
+    if _raw_cors_origins
+    else ["*"]
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict this to the frontend origin (e.g. localhost:5173)
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -375,6 +382,31 @@ def _assert_student_mssv_scope(user: dict, mssv: str) -> None:
     finally:
         conn.close()
     _assert_student_scope(user, int(row[0]))
+
+# -----------------------------------------------------------------------------
+# 0. HEALTH CHECK ENDPOINTS (Render / Cloud Probes)
+# -----------------------------------------------------------------------------
+@app.get("/")
+@app.get("/api/health")
+async def health_check():
+    from app.config import PAD_MODEL_PATH
+    from app.database import get_connection
+
+    db_ok = False
+    try:
+        conn = get_connection()
+        conn.execute("SELECT 1").fetchone()
+        conn.close()
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": "connected" if db_ok else "error",
+        "pad_model_present": Path(PAD_MODEL_PATH).exists(),
+    }
+
 
 # -----------------------------------------------------------------------------
 # 1. AUTHENTICATION ENDPOINTS

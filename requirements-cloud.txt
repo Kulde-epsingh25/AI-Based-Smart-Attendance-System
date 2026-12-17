@@ -1,0 +1,17 @@
+# Lean headless backend dependencies for cloud Docker (Render / Hugging Face Spaces / Railway)
+insightface==1.0.1
+fastapi==0.136.3
+uvicorn==0.48.0
+pydantic==2.13.4
+python-multipart==0.0.30
+onnxruntime==1.26.0
+onnx==1.21.0
+opencv-python-headless==4.9.0.80
+numpy==1.26.4
+scikit-image==0.24.0
+scikit-learn==1.4.2
+pandas==2.3.3
+Pillow==10.3.0
+tqdm==4.66.2
+openpyxl==3.1.5
+bcrypt==4.3.0
